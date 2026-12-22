@@ -2,14 +2,14 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Parking viewer API",
-    "version": "1.0.0",
-    "description": "Parkings of Italy in OpenStreetMap, with their capacity and reserved spaces. Data © OpenStreetMap contributors, ODbL."
+    "version": "1.1.0",
+    "description": "Car, bicycle, motorcycle and scooter parkings of Italy in OpenStreetMap, with their capacity, reserved spaces and mapping problems. Data © OpenStreetMap contributors, ODbL."
   },
   "paths": {
     "/v1/parkings": {
       "get": {
         "summary": "Parkings in a bounding box",
-        "description": "GeoJSON. Above `limit` objects the answer is a grid of clusters (`clustered: true`): `counts` has the number of objects per `kind|reserved,reserved`.",
+        "description": "GeoJSON. Above `limit` objects the answer is a grid of clusters (`clustered: true`): `counts` has the number of objects per `kind|reserved,reserved|vehicle|problems` (the last part is empty without problems). A point has `flags` when it has problems.",
         "parameters": [
           {
             "name": "bbox",
@@ -19,6 +19,26 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "vehicles",
+            "in": "query",
+            "required": false,
+            "description": "Only parkings for these vehicles; the single spaces are for cars",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "car",
+                  "bicycle",
+                  "motorcycle",
+                  "scooter"
+                ]
+              }
+            },
+            "style": "form",
+            "explode": false
           },
           {
             "name": "kinds",
@@ -64,6 +84,19 @@
             "explode": false
           },
           {
+            "name": "problems",
+            "in": "query",
+            "required": false,
+            "description": "Only objects with (yes) or without (no) mapping problems",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "yes",
+                "no"
+              ]
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -98,7 +131,7 @@
     },
     "/v1/parkings/{id}": {
       "get": {
-        "summary": "One parking with all its tags and its shape",
+        "summary": "One parking with all its tags, its shape and its problems",
         "parameters": [
           {
             "name": "id",
@@ -121,13 +154,14 @@
           "404": {
             "description": "Not found"
           }
-        }
+        },
+        "description": "`flags` are the problems:\n- `no_entrance`: underground or multi-storey, without an amenity=parking_entrance within 100 m\n- `no_payment`: fee, without a barrier or toll booth within 60 m or a ticket machine within 200 m\n- `no_charging_station`: charging spaces, without an amenity=charging_station within 100 m\n- `duplicate`: a node inside the area of another parking of the same type\n- `disabled_spaces`: more single disabled spaces mapped inside than capacity:disabled\n- `capacity_area`: less than 7 or more than 100 m² for one space\n- `capacity_value`: capacity is not a positive number\n- `capacity_types`: a capacity:<type> greater than capacity\n- `fee_conflict`: fee=no with a price or a payment method\n- `parking_value`: unknown value of parking=*\n- `generic_name`: the name is only a description, such as Parcheggio"
       }
     },
     "/v1/stats": {
       "get": {
-        "summary": "Number of objects per kind and per type of reserved space",
-        "description": "`no_reserved` counts the objects without reserved spaces; `capacity_total` is the sum of the numeric capacity=* values.",
+        "summary": "Number of objects per vehicle, kind, type of reserved space and problem",
+        "description": "`vehicles` counts the parkings without the single spaces, those with a capacity and their spaces; `no_reserved` counts the objects without reserved spaces; `problems` those with at least one of `flags`; `capacity_total` is the capacity of the car parkings.",
         "responses": {
           "200": {
             "description": "Counts"

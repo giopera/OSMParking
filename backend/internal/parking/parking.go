@@ -1,5 +1,6 @@
-// Package parking turns the tags of an OSM object into what the map shows:
-// its kind (is the capacity tagged?) and the reserved spaces it has.
+// Package parking turns the tags of an OSM object into what the map shows: the
+// vehicle it is for, its kind (is the capacity tagged?), the reserved spaces it
+// has and the problems of its tags.
 package parking
 
 import (
@@ -7,14 +8,35 @@ import (
 	"strings"
 )
 
+// Vehicle is what can be parked. Stored in the database, like Kind.
+type Vehicle int16
+
+const (
+	Car         Vehicle = iota // amenity=parking, and the single spaces
+	Bicycle                    // amenity=bicycle_parking
+	Motorcycle                 // amenity=motorcycle_parking
+	Scooter                    // amenity=kick-scooter_parking, small_electric_vehicle_parking
+	numVehicles = iota
+)
+
+// Vehicles are the API names, in the order of the constants.
+var Vehicles = [numVehicles]string{"car", "bicycle", "motorcycle", "scooter"}
+
+func (v Vehicle) String() string { return Vehicles[v] }
+
+var lots = map[string]Vehicle{
+	"parking": Car, "bicycle_parking": Bicycle, "motorcycle_parking": Motorcycle,
+	"kick-scooter_parking": Scooter, "small_electric_vehicle_parking": Scooter,
+}
+
 // Kind says what the object is and how complete its capacity is. Stored in
 // the database: do not renumber without bumping ModelVersion.
 type Kind int16
 
 const (
-	KindCapacity Kind = iota // amenity=parking with capacity=*
-	KindPartial              // amenity=parking with only capacity:<type>=*
-	KindNone                 // amenity=parking without any capacity
+	KindCapacity Kind = iota // a parking with capacity=*
+	KindPartial              // a parking with only capacity:<type>=*
+	KindNone                 // a parking without any capacity
 	KindSpace                // a single reserved space: amenity=parking_space + parking_space=*
 	numKinds
 )
@@ -43,7 +65,7 @@ var ReservedNames = [numReserved]string{"disabled", "parent", "charging", "woman
 
 // ModelVersion changes when the same tags give a different result, so that the
 // worker classifies everything again.
-const ModelVersion = 1
+const ModelVersion = 2
 
 // Suffixes of capacity:<type> and values of parking_space=*, with the spelling
 // variants in use.
@@ -56,28 +78,39 @@ var types = map[string]Reserved{
 	"emergency": Emergency,
 }
 
-// Filters are the tag filters of the OSM feed.
+// Filters are the tag filters of the OSM feed. Entrances, barriers, ticket
+// machines and charging stations are not shown: the checks look for them.
 var Filters = []string{
-	"nwr/amenity=parking",
+	"nwr/amenity=parking,bicycle_parking,motorcycle_parking,kick-scooter_parking,small_electric_vehicle_parking",
 	"nwr/parking_space=disabled,parent,parents,baby,charging,woman,women,man,men,emergency",
+	"nwr/amenity=parking_entrance,charging_station",
+	"nwr/barrier=lift_gate,swing_gate,sliding_beam,toll_booth",
+	"nwr/vending=parking_tickets",
 }
 
 // Info is the classification of one object.
 type Info struct {
+	Vehicle  Vehicle
 	Kind     Kind
 	Reserved Reserved
 	Capacity *int32
+	Disabled *int32 // the number in capacity:disabled=* (0 for "no")
+	Level    Level
+	Flags    Flag  // problems the tags alone show
+	Checks   Check // what to look for around the object
 }
 
 // Classify reads the tags of an object. ok is false for objects the site does
 // not show (parking_space=* on something that is not a parking space).
 func Classify(tags map[string]string) (info Info, ok bool) {
-	switch tags["amenity"] {
-	case "parking_space":
-		r := types[tags["parking_space"]]
-		return Info{Kind: KindSpace, Reserved: r}, r != 0
-	case "parking":
-	default:
+	if tags["amenity"] == "parking_space" {
+		info = Info{Kind: KindSpace, Reserved: types[tags["parking_space"]], Capacity: number(tags["capacity"])}
+		if info.Reserved&Charging != 0 {
+			info.Checks |= CheckCharging
+		}
+		return info, info.Reserved != 0
+	}
+	if info.Vehicle, ok = lots[tags["amenity"]]; !ok {
 		return Info{}, false
 	}
 	info.Kind = KindNone
@@ -98,12 +131,24 @@ func Classify(tags map[string]string) (info Info, ok bool) {
 	}
 	if v, has := tags["capacity"]; has {
 		info.Kind = KindCapacity
-		if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 32); err == nil && n >= 0 {
-			c := int32(n)
-			info.Capacity = &c
+		info.Capacity = number(v)
+	}
+	if v, has := tags["capacity:disabled"]; has {
+		if info.Disabled = number(v); none(v) {
+			info.Disabled = new(int32)
 		}
 	}
+	info.check(tags)
 	return info, true
+}
+
+func number(v string) *int32 {
+	n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 32)
+	if err != nil || n < 0 {
+		return nil
+	}
+	c := int32(n)
+	return &c
 }
 
 func none(v string) bool {
