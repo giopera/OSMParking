@@ -126,6 +126,11 @@ the key, the official OSM vector tiles are used). To test locally:
 python -m http.server -d web 5173    # then open http://localhost:5173/?api=http://localhost:8082
 ```
 
+`web/ui.css` and `web/ui.js` (header, site menu, place search, status, details panel, tag tables, editor
+links) are the same files in all five map sites: charging, fuel, parking, signs and lights. The
+`data-site` attribute of `<body>` selects the site. After a change, copy both files to the other
+repositories.
+
 ## Development
 
 ```sh
