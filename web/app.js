@@ -451,13 +451,13 @@
   function pieElement(c) {
     const r = pieRadius(c.total);
     const r1 = r * 0.74, r2 = r * 0.56, r3 = r * 0.47; // limiti degli anelli
-    const track = (outer, inner) => `<circle cx="${r}" cy="${r}" r="${(outer + inner) / 2}" fill="none" stroke="#f1f5f9" stroke-width="${outer - inner}"/>`;
+    const track = (outer, inner) => `<circle cx="${r}" cy="${r}" r="${(outer + inner) / 2}" class="track" stroke-width="${outer - inner}"/>`;
     const sum = Object.values(c.reserved).reduce((a, b) => a + b, 0);
     const size = r * 2;
     const el = document.createElement("div");
     el.className = "pie";
     el.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
-      <circle cx="${r}" cy="${r}" r="${r}" fill="#fff"/>
+      <circle cx="${r}" cy="${r}" r="${r}" class="bg"/>
       ${ring(r, r, r1 + 1, KINDS.map(([t, color]) => [color, c.kinds[t] || 0]), c.total)}
       ${ring(r, r1, r2 + 1, RESERVED.map(([t, color]) => [color, c.reserved[t] || 0]), Math.max(c.total, sum))}
       ${track(r2, r3)}${ring(r, r2, r3, [[PROBLEM_COLOR, c.problems]], c.total)}
