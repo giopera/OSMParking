@@ -1,0 +1,549 @@
+// Package api is the read-only HTTP API of the parking viewer.
+package api
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha1"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/giopera/OSMParking/backend/internal/config"
+	"github.com/giopera/OSMParking/backend/internal/db"
+	"github.com/giopera/OSMParking/backend/internal/feed"
+	"github.com/giopera/OSMParking/backend/internal/parking"
+)
+
+// Version of the API, reported by / and /v1/status.
+const Version = "1.0.0"
+
+//go:embed openapi.json
+var openapiJSON []byte
+
+// Server serves the API.
+type Server struct {
+	cfg     *config.Config
+	pool    *pgxpool.Pool
+	origins []string
+}
+
+// New builds the handler.
+func New(cfg *config.Config, pool *pgxpool.Pool) http.Handler {
+	s := &Server{cfg: cfg, pool: pool, origins: splitList(cfg.CORSOrigins)}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", s.root)
+	mux.HandleFunc("GET /v1/parkings", s.parkings)
+	mux.HandleFunc("GET /v1/parkings/{id}", s.parking)
+	mux.HandleFunc("GET /v1/stats", s.stats)
+	mux.HandleFunc("GET /v1/status", s.status)
+	mux.HandleFunc("GET /healthz", s.healthz)
+	mux.HandleFunc("GET /docs", docs)
+	mux.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(openapiJSON)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { detail(w, r, http.StatusNotFound, "Not Found") })
+	return s.cors(recoverer(mux))
+}
+
+// ---- helpers ---------------------------------------------------------------
+
+func writeJSON(w http.ResponseWriter, r *http.Request, status int, v any) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		slog.Error("encoding response", "err", err)
+		http.Error(w, `{"detail":"Internal Server Error"}`, http.StatusInternalServerError)
+		return
+	}
+	body := buf.Bytes()
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Add("Vary", "Accept-Encoding")
+	if len(body) >= 1024 && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		var z bytes.Buffer
+		zw := gzip.NewWriter(&z)
+		zw.Write(body)
+		zw.Close()
+		body = z.Bytes()
+		h.Set("Content-Encoding", "gzip")
+	}
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	w.Write(body)
+}
+
+func detail(w http.ResponseWriter, r *http.Request, status int, msg string) {
+	w.Header().Del("ETag")
+	w.Header().Del("Cache-Control")
+	writeJSON(w, r, status, map[string]string{"detail": msg})
+}
+
+// fail answers a database error: 503 when the database is unreachable.
+func fail(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() != nil {
+		return // the client went away
+	}
+	if db.IsUnavailable(err) || errors.Is(err, context.DeadlineExceeded) {
+		slog.Warn("database unavailable", "err", err)
+		w.Header().Set("Retry-After", "30")
+		detail(w, r, http.StatusServiceUnavailable, "database temporarily unavailable")
+		return
+	}
+	slog.Error("request failed", "path", r.URL.Path, "err", err)
+	detail(w, r, http.StatusInternalServerError, "Internal Server Error")
+}
+
+func recoverer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if v := recover(); v != nil {
+				if v == http.ErrAbortHandler {
+					panic(v)
+				}
+				slog.Error("panic", "path", r.URL.Path, "err", v)
+				detail(w, r, http.StatusInternalServerError, "Internal Server Error")
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// cors lets the web panel's origins read the API. Every request is a simple
+// GET, but preflights are answered too.
+func (s *Server) cors(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		origin := r.Header.Get("Origin")
+		if slices.Contains(s.origins, "*") {
+			h.Set("Access-Control-Allow-Origin", "*")
+		} else {
+			h.Add("Vary", "Origin")
+			if origin != "" && slices.Contains(s.origins, origin) {
+				h.Set("Access-Control-Allow-Origin", origin)
+			}
+		}
+		if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
+			h.Set("Access-Control-Allow-Methods", "GET")
+			h.Set("Access-Control-Allow-Headers", r.Header.Get("Access-Control-Request-Headers"))
+			h.Set("Access-Control-Max-Age", "86400")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// data returns the state of the parking table (generation 0: no data yet).
+func (s *Server) data(ctx context.Context) (d feed.Data, err error) {
+	_, err = db.GetState(ctx, s.pool, "data", &d)
+	return d, err
+}
+
+// cached sets ETag and Cache-Control, and reports whether the client already
+// has this generation of the response (304 has then been written).
+func cached(w http.ResponseWriter, r *http.Request, generation int) bool {
+	sum := sha1.Sum(fmt.Appendf(nil, "%s|%d|%s", Version, generation, r.URL.RequestURI()))
+	tag := `W/"` + hex.EncodeToString(sum[:10]) + `"`
+	w.Header().Set("ETag", tag)
+	w.Header().Set("Cache-Control", "public, max-age=60")
+	if r.Header.Get("If-None-Match") == tag {
+		w.WriteHeader(http.StatusNotModified)
+		return true
+	}
+	return false
+}
+
+func withTimeout(r *http.Request) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(r.Context(), 30*time.Second)
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func intParam(q url.Values, name string, def, lo, hi int) (int, error) {
+	if !q.Has(name) {
+		return def, nil
+	}
+	n, err := strconv.Atoi(q.Get(name))
+	if err != nil || n < lo || n > hi {
+		return 0, fmt.Errorf("%s must be an integer between %d and %d", name, lo, hi)
+	}
+	return n, nil
+}
+
+func round6(f float64) float64 { return math.Round(f*1e6) / 1e6 }
+
+// reservedList is the API form of a mask: never null.
+func reservedList(m parking.Reserved) []string {
+	out := []string{}
+	for i, name := range parking.ReservedNames {
+		if m&(1<<i) != 0 {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func osmURL(typ string, id int64) string {
+	name := map[string]string{"n": "node", "w": "way", "r": "relation"}[typ]
+	return fmt.Sprintf("https://www.openstreetmap.org/%s/%d", name, id)
+}
+
+type point struct {
+	Type        string     `json:"type"`
+	Coordinates [2]float64 `json:"coordinates"`
+}
+
+func newPoint(x, y float64) point { return point{"Point", [2]float64{round6(x), round6(y)}} }
+
+// ---- endpoints -------------------------------------------------------------
+
+func (s *Server) root(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, r, 200, map[string]any{"name": "Parking viewer API", "version": Version, "docs": "/docs",
+		"endpoints": []string{"/v1/parkings", "/v1/parkings/{id}", "/v1/stats", "/v1/status"}})
+}
+
+type query struct {
+	bbox        [4]float64
+	kinds       []int16
+	reserved    parking.Reserved // any of these
+	limit, grid int
+}
+
+func (s *Server) parseQuery(q url.Values) (*query, error) {
+	p := &query{}
+	parts := strings.Split(q.Get("bbox"), ",")
+	if len(parts) != 4 {
+		return nil, errors.New("bbox is required: minLon,minLat,maxLon,maxLat")
+	}
+	for i, x := range parts {
+		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		if err != nil {
+			return nil, errors.New("bbox must be minLon,minLat,maxLon,maxLat")
+		}
+		p.bbox[i] = f
+	}
+	b := p.bbox
+	if !(-180 <= b[0] && b[0] < b[2] && b[2] <= 180 && -90 <= b[1] && b[1] < b[3] && b[3] <= 90) {
+		return nil, errors.New("invalid bbox")
+	}
+	for _, name := range splitList(q.Get("kinds")) {
+		i := slices.Index(parking.Kinds[:], name)
+		if i < 0 {
+			return nil, errors.New("kinds must be among " + strings.Join(parking.Kinds[:], ", "))
+		}
+		p.kinds = append(p.kinds, int16(i))
+	}
+	for _, name := range splitList(q.Get("reserved")) {
+		i := slices.Index(parking.ReservedNames[:], name)
+		if i < 0 {
+			return nil, errors.New("reserved must be among " + strings.Join(parking.ReservedNames[:], ", "))
+		}
+		p.reserved |= 1 << i
+	}
+	var err error
+	if p.limit, err = intParam(q, "limit", s.cfg.APIMaxFeatures, 1, math.MaxInt32); err != nil {
+		return nil, err
+	}
+	p.limit = min(p.limit, s.cfg.APIMaxFeatures)
+	p.grid, err = intParam(q, "grid", 48, 1, 256)
+	return p, err
+}
+
+// where is the SQL condition, with arguments $1 to $6.
+const where = `geom && ST_MakeEnvelope($1::float8, $2::float8, $3::float8, $4::float8, 4326)
+	AND ($5::smallint[] IS NULL OR kind = ANY($5)) AND ($6::smallint = 0 OR reserved & $6 <> 0)`
+
+func (p *query) args(more ...any) []any {
+	return append([]any{p.bbox[0], p.bbox[1], p.bbox[2], p.bbox[3], p.kinds, int16(p.reserved)}, more...)
+}
+
+func (s *Server) parkings(w http.ResponseWriter, r *http.Request) {
+	p, err := s.parseQuery(r.URL.Query())
+	if err != nil {
+		detail(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := withTimeout(r)
+	defer cancel()
+	d, err := s.data(ctx)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	if cached(w, r, d.Generation) {
+		return
+	}
+	// Stop counting at the limit: from far away there are hundreds of thousands.
+	var n int
+	if err := s.pool.QueryRow(ctx, "SELECT count(*) FROM (SELECT 1 FROM parking WHERE "+where+" LIMIT $7) t",
+		p.args(p.limit+1)...).Scan(&n); err != nil {
+		fail(w, r, err)
+		return
+	}
+	clustered := n > p.limit
+	var features []any
+	if clustered {
+		features, err = s.clusters(ctx, p)
+	} else {
+		features, err = s.points(ctx, p)
+	}
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	writeJSON(w, r, 200, map[string]any{"type": "FeatureCollection", "clustered": clustered, "generation": d.Generation,
+		"features": features})
+}
+
+func (s *Server) points(ctx context.Context, p *query) ([]any, error) {
+	rows, err := s.pool.Query(ctx, `SELECT osm_type::text, osm_id, ST_X(geom), ST_Y(geom), kind, reserved, capacity
+		FROM parking WHERE `+where+` LIMIT $7`, p.args(p.limit)...)
+	if err != nil {
+		return nil, err
+	}
+	out := []any{}
+	var (
+		typ            string
+		id             int64
+		x, y           float64
+		kind, reserved int16
+		capacity       *int32
+	)
+	_, err = pgx.ForEachRow(rows, []any{&typ, &id, &x, &y, &kind, &reserved, &capacity}, func() error {
+		props := map[string]any{"id": typ + strconv.FormatInt(id, 10), "kind": parking.Kind(kind).String(),
+			"reserved": reservedList(parking.Reserved(reserved))}
+		if capacity != nil {
+			props["capacity"] = *capacity
+		}
+		out = append(out, map[string]any{"type": "Feature", "geometry": newPoint(x, y), "properties": props})
+		return nil
+	})
+	return out, err
+}
+
+// clusters aggregates on a grid (`grid` cells across the bbox). Cells are
+// anchored at 0,0, so adjacent tiles requested separately line up.
+func (s *Server) clusters(ctx context.Context, p *query) ([]any, error) {
+	cell := max(p.bbox[2]-p.bbox[0], p.bbox[3]-p.bbox[1]) / float64(p.grid)
+	rows, err := s.pool.Query(ctx, `
+		SELECT floor(ST_X(geom) / $7::float8)::int AS cx, floor(ST_Y(geom) / $7::float8)::int AS cy,
+		       kind, reserved, count(*)::int, sum(ST_X(geom)), sum(ST_Y(geom))
+		FROM parking WHERE `+where+` GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4`, p.args(cell)...)
+	if err != nil {
+		return nil, err
+	}
+	type cluster struct {
+		n      int
+		sx, sy float64
+		counts map[string]int
+	}
+	var order [][2]int
+	cells := map[[2]int]*cluster{}
+	var (
+		key            [2]int
+		kind, reserved int16
+		n              int
+		sx, sy         float64
+	)
+	if _, err := pgx.ForEachRow(rows, []any{&key[0], &key[1], &kind, &reserved, &n, &sx, &sy}, func() error {
+		c := cells[key]
+		if c == nil {
+			c = &cluster{counts: map[string]int{}}
+			cells[key] = c
+			order = append(order, key)
+		}
+		c.n += n
+		c.sx += sx
+		c.sy += sy
+		c.counts[parking.Kind(kind).String()+"|"+strings.Join(reservedList(parking.Reserved(reserved)), ",")] = n
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	out := make([]any, 0, len(order))
+	for _, k := range order {
+		c := cells[k]
+		out = append(out, map[string]any{"type": "Feature", "geometry": newPoint(c.sx/float64(c.n), c.sy/float64(c.n)),
+			"properties": map[string]any{"cluster": true, "count": c.n, "counts": c.counts}})
+	}
+	return out, nil
+}
+
+var idRE = regexp.MustCompile(`^([nwr])([0-9]{1,18})$`)
+
+// parking reads one object straight from the feed, so it is as fresh as the updater.
+func (s *Server) parking(w http.ResponseWriter, r *http.Request) {
+	m := idRE.FindStringSubmatch(r.PathValue("id"))
+	if m == nil {
+		detail(w, r, http.StatusBadRequest, "id must be n, w or r followed by the OSM id")
+		return
+	}
+	typ := m[1]
+	id, _ := strconv.ParseInt(m[2], 10, 64) // 18 digits always fit
+	ctx, cancel := withTimeout(r)
+	defer cancel()
+	var (
+		version int
+		edited  *time.Time
+		tags    map[string]string
+		x, y    float64
+		geom    []byte
+	)
+	err := s.pool.QueryRow(ctx, `SELECT version, timestamp, tags, ST_X(point), ST_Y(point), ST_AsGeoJSON(geom, 6)
+		FROM `+feed.View(s.cfg)+` WHERE osm_type = $1 AND osm_id = $2`, typ, id).Scan(&version, &edited, &tags, &x, &y, &geom)
+	info, shown := parking.Classify(tags)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !shown) {
+		detail(w, r, http.StatusNotFound, "not found")
+		return
+	}
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=60")
+	writeJSON(w, r, 200, map[string]any{"type": "Feature", "id": m[0], "geometry": newPoint(x, y),
+		"properties": map[string]any{
+			"id": m[0], "kind": info.Kind.String(), "reserved": reservedList(info.Reserved), "capacity": info.Capacity,
+			"version": version, "edited_at": edited, "tags": tags, "shape": json.RawMessage(geom), "url": osmURL(typ, id),
+		}})
+}
+
+func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := withTimeout(r)
+	defer cancel()
+	d, err := s.data(ctx)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	if cached(w, r, d.Generation) {
+		return
+	}
+	rows, err := s.pool.Query(ctx, `SELECT kind, reserved, count(*)::int, COALESCE(sum(capacity), 0)::bigint FROM parking GROUP BY 1, 2`)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	kinds, reserved := map[string]int{}, map[string]int{}
+	for _, k := range parking.Kinds {
+		kinds[k] = 0
+	}
+	for _, name := range append(parking.ReservedNames[:], "no_reserved") {
+		reserved[name] = 0
+	}
+	var kind, mask int16
+	var n, total int
+	var capacity, spaces int64
+	if _, err := pgx.ForEachRow(rows, []any{&kind, &mask, &n, &capacity}, func() error {
+		total += n
+		spaces += capacity
+		kinds[parking.Kind(kind).String()] += n
+		for _, name := range reservedList(parking.Reserved(mask)) {
+			reserved[name] += n
+		}
+		if mask == 0 {
+			reserved["no_reserved"] += n
+		}
+		return nil
+	}); err != nil {
+		fail(w, r, err)
+		return
+	}
+	writeJSON(w, r, 200, map[string]any{"generation": d.Generation, "total": total, "kinds": kinds, "reserved": reserved,
+		"capacity_total": spaces})
+}
+
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := withTimeout(r)
+	defer cancel()
+	rows, err := s.pool.Query(ctx, "SELECT key, value FROM kv_state")
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	kv, errs := map[string]json.RawMessage{}, map[string]json.RawMessage{}
+	var key string
+	var value []byte
+	if _, err := pgx.ForEachRow(rows, []any{&key, &value}, func() error {
+		if job, isErr := strings.CutPrefix(key, "error."); isErr {
+			errs[job] = json.RawMessage(bytes.Clone(value))
+		} else {
+			kv[key] = json.RawMessage(bytes.Clone(value))
+		}
+		return nil
+	}); err != nil {
+		fail(w, r, err)
+		return
+	}
+	var osm feed.State
+	var data feed.Data
+	for k, v := range map[string]any{"osm": &osm, "data": &data} {
+		if raw, ok := kv[k]; ok {
+			if err := json.Unmarshal(raw, v); err != nil {
+				fail(w, r, err)
+				return
+			}
+		}
+	}
+	// The data on the map reflects everything replicated so far, unless a
+	// change is still waiting for the next refresh.
+	pending := osm.DataVersion != data.DataVersion
+	current := osm.Timestamp
+	if pending {
+		current = data.OSMTimestamp
+	}
+	writeJSON(w, r, 200, map[string]any{
+		"version": Version, "ok": len(errs) == 0 && data.Generation > 0 && osm.Status == "ready",
+		"osm": kv["osm"], "data": kv["data"], "pending_refresh": pending, "current_as_of": current,
+		"worker_heartbeat": kv["worker.heartbeat"], "errors": errs,
+	})
+}
+
+func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	if err := s.pool.Ping(ctx); err != nil {
+		fail(w, r, err)
+		return
+	}
+	writeJSON(w, r, 200, map[string]bool{"ok": true})
+}
+
+const docsHTML = `<!DOCTYPE html>
+<html><head><title>Parking viewer API</title>
+<link type="text/css" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css">
+</head><body><div id="swagger-ui"></div>
+<script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+<script>SwaggerUIBundle({url: "openapi.json", dom_id: "#swagger-ui", deepLinking: true});</script>
+</body></html>`
+
+func docs(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write([]byte(docsHTML))
+}

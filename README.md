@@ -1,220 +1,151 @@
-# Parking Capacity Viewer
+# Parcheggi · parking capacity on OpenStreetMap
 
 [![AI Slop Inside](https://sladge.net/badge.svg)](https://sladge.net)
 
-A JavaScript application to visualize parking capacity data on an OpenStreetMap using a serverless architecture. Built with Leaflet and the Overpass API, following the structure and standards of [OSMStreetLight](https://github.com/giopera/OSMStreetLight).
+A map of the parkings of Italy in **OpenStreetMap**, with their capacity and
+their reserved spaces (disabled, parents, charging, women, men, emergency). It
+shows where the capacity is missing, so that it can be added.
 
-## Features
+Same design as its sisters [CSCS](https://github.com/giopera/pun-viewer)
+(charging stations) and [FSCS](https://github.com/giopera/fuel-viewer) (fuel):
 
-- 🗺️ **Interactive Leaflet Map** - Based on OpenStreetMap with standard tile layers
-- 📍 **Real-time Parking Data** - Queries Overpass API for all parking facilities (with or without capacity information)
-- 🎨 **Color-coded Categories** - Visual distinction for different parking types:
-  - **Main Parking** (Blue) - Standard parking capacity
-  - **Disabled Parking** (Green) - Accessible parking spaces
-  - **Parent/Baby Parking** (Orange) - Parent and baby spaces
-  - **Charging Parking** (Purple) - EV charging stations
-  - **Emergency Parking** (Red) - Emergency-only spaces
-  - **Women Parking** (Pink) - Women-designated spaces
-  - **Men Parking** (Cyan) - Men-designated spaces
-  - **Other/Tagged** (Gray) - Other capacity tags
-  - **No Info** (Light Gray) - Parking facilities without capacity data
-
-- 🌈 **Multi-Color Markers** - When a parking has multiple capacity types, the marker displays segments with each color:
-  - Single category: Shows one solid color segment
-  - Multiple categories: Shows pie-chart style segments with a number in center
-  - Example: A parking with main + disabled + charging shows 3 colored segments
-
-- 📍 **Parking Space Elements** - Individual parking spaces displayed as small colored points:
-  - Disabled spaces (Green)
-  - Charging points (Purple)
-  - Parent/baby spaces (Orange)
-  - Women spaces (Pink)
-  - Men spaces (Cyan)
-  - Emergency spaces (Red)
-
-- 📊 **Comprehensive Tag Support** - Evaluates all OpenStreetMap parking capacity tags:
-  - `capacity` - Total parking spaces
-  - `capacity:disabled` - Disabled accessible spaces
-  - `capacity:woman` - Women-specific spaces
-  - `capacity:man` - Men-specific spaces
-  - `capacity:parent` - Parent/baby spaces
-  - `capacity:baby` - Baby/child spaces
-  - `capacity:charging` - EV charging points
-  - `capacity:emergency` - Emergency spaces
-  - `parking_space=*` - Individual parking space elements
-  - `capacity:*` - Any other capacity subtags
-
-- ⚙️ **Customizable Overpass Server** - Change the Overpass API endpoint via UI popup
-- 🔌 **Smart Zoom Control** - Data loading only available below zoom level 10 for performance
-- 💾 **Persistent Preferences** - Browser localStorage saves map position and Overpass server
-- 📱 **Responsive Design** - Works on desktop and mobile devices
-
-## Project Structure
+- **Web panel:** `web/` (static, GitHub Pages; at <https://parking.giope.re>)
+- **API:** `backend/` (Go, Docker Compose; at <https://api-parking.giope.re>)
 
 ```
-parking_capacity/
-├── index.html           # Main HTML file with map container
-├── css/
-│   └── style.css       # Application styling
-├── js/
-│   ├── config.js       # Configuration constants
-│   ├── overpass.js     # Overpass API handler
-│   ├── markers.js      # Marker creation and styling
-│   └── app.js          # Main application logic
-├── .gitignore
-└── README.md
+ ┌─ osm-updater stack (github.com/giopera/osm-updater) ───────────────────┐
+ │ OSM Italy extract + minutely diffs ──► updater ──► PostGIS             │
+ │                                    control API ◄── "track parkings"    │
+ └────────────────────────────────────────────┬───────────────────────────┘
+                       view osm_feeds.parking_osm │ (schema `parking`: our table)
+ ┌─ this stack ───────────────────────────────▼───────────────────────────┐
+ │ worker: classifies the parkings that changed ──► API ──► web panel     │
+ └────────────────────────────────────────────────────────────────────────┘
 ```
 
-## Getting Started
+No Overpass: the browser only talks to the API, and the data follows
+OpenStreetMap within a few minutes. The site covers Italy, the region the
+updater tracks.
 
-### Requirements
+## What is shown
 
-- Modern web browser (Chrome, Firefox, Safari, Edge)
-- Internet connection (for maps and Overpass API)
-- Optional: Local web server for development
+The feed has `amenity=parking` (nodes, ways and relations) and the single
+reserved spaces: `amenity=parking_space` with `parking_space=disabled`,
+`parent`, `charging`, `woman`, `man` or `emergency`.
 
-### Installation
+**Kind** (outer ring of the clusters)
 
-1. Clone or download this repository:
-```bash
-git clone https://github.com/giopera/parking_capacity.git
-cd parking_capacity
+| Kind | Meaning |
+| --- | --- |
+| `capacity` | Parking with the total number of spaces, `capacity=*` |
+| `partial` | Parking with some `capacity:<type>=*` but no total |
+| `none` | Parking without any information about its spaces |
+| `space` | A single reserved space |
+
+**Reserved spaces** (inner ring of the clusters; a parking can have several)
+
+| Type | Tags |
+| --- | --- |
+| `disabled` | `capacity:disabled` |
+| `parent` | `capacity:parent`, `capacity:parents`, `capacity:baby` |
+| `charging` | `capacity:charging` |
+| `woman` | `capacity:woman`, `capacity:women` |
+| `man` | `capacity:man`, `capacity:men` |
+| `emergency` | `capacity:emergency` |
+| `other` | Any other `capacity:<type>`, for example `capacity:hgv` |
+
+`capacity:<type>=0` or `no` says that there are no such spaces: it is shown in
+the details, but the parking is not put in that type.
+
+## API
+
+All endpoints are read-only and return JSON, with ETag caching and gzip.
+`GET /docs` has the OpenAPI page.
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /v1/parkings?bbox=minLon,minLat,maxLon,maxLat` | Parkings as GeoJSON, or clusters on a grid when there are more than `limit`. Filters: `kinds`, `reserved` (comma-separated). |
+| `GET /v1/parkings/{id}` | One object (`n123`, `w123` or `r123`): all its tags, its shape, its last edit. |
+| `GET /v1/stats` | Number of objects per kind and per type of reserved space, total capacity. |
+| `GET /v1/status` | State of the OSM feed, last refresh, errors. |
+| `GET /healthz` | 200 when the database answers. |
+
+## Running the API (Docker)
+
+Requirements: Docker with the Compose plugin and a running
+[osm-updater](https://github.com/giopera/osm-updater) stack on the same host
+(it owns PostGIS and the Docker network `osm`). Italy has about 340,000
+parkings: update osm-updater first, to a version that supports dense features.
+
+```sh
+# 1. In the osm-updater directory: update it, then make a database login
+git pull && docker compose pull && docker compose up -d
+docker compose exec updater osm-updater add-client parking
+#    prints postgresql://parking:<password>@postgis:5432/geo
+
+# 2. Here
+git clone https://github.com/giopera/OSMParking.git && cd OSMParking
+cp .env.example .env        # set PARKING_DATABASE_URL (step 1) and UPDATER_TOKEN (the updater's CONTROL_TOKEN)
+docker compose up -d        # pulls ghcr.io/giopera/osmparking (or: docker compose up -d --build)
+docker compose logs -f worker
 ```
 
-2. Open `index.html` in your browser:
-   - **Option A**: Direct file open - `file:///path/to/parking_capacity/index.html`
-   - **Option B**: Using Python (Python 3):
-     ```bash
-     python -m http.server 8000
-     # Then open http://localhost:8000
-     ```
-   - **Option C**: Using Node.js/npm:
-     ```bash
-     npx http-server
-     ```
+At the first start the worker registers the feed; the updater imports it from
+the extract it keeps on disk and catches up with the diffs, then the
+parkings appear. Point the reverse proxy at `127.0.0.1:8082`:
 
-### Usage
-
-1. **Navigate the map** - Zoom and pan to your desired location
-2. **Check zoom level** - The status bar shows current zoom level
-3. **Load data** - Click "Load Data" button when at zoom level ≤ 10
-4. **View details** - Click markers to see parking capacity information
-5. **Customize Overpass** - Modify the Overpass server URL in the text area and click "Update Server"
-6. **Clear data** - Click "Clear Data" to remove all markers
-
-## Configuration
-
-Edit `js/config.js` to customize:
-
-- **Default map center and zoom**: `CONFIG.map.defaultCenter`, `CONFIG.map.defaultZoom`
-- **Overpass API endpoint**: `CONFIG.overpass.defaultServer`
-- **Category colors**: `CONFIG.categories[category].color`
-- **Data loading zoom threshold**: `CONFIG.overpass.maxDataZoom`
-
-## API Reference
-
-### OverpassHandler
-
-Manages queries to the Overpass API:
-
-```javascript
-// Fetch parking data for current map bounds
-const features = await overpassHandler.fetchParkingData(bounds);
-
-// Change Overpass server
-overpassHandler.setServerUrl('https://custom-overpass-server/api/interpreter');
-
-// Get primary category for a parking location
-const category = overpassHandler.getPrimaryCategory(capacityInfo);
+```caddy
+api-parking.giope.re {
+    reverse_proxy 127.0.0.1:8082
+}
 ```
 
-### MarkerHandler
+To update: `git pull && docker compose pull && docker compose up -d`.
 
-Manages marker visualization:
+Useful commands:
 
-```javascript
-// Create markers from features
-markerHandler.addMarkers(features);
-
-// Clear all markers
-markerHandler.clear();
-
-// Get marker by ID
-const marker = markerHandler.getMarker(featureId);
+```sh
+docker compose exec worker parking sync           # refresh the data now
+curl -s localhost:8082/v1/status | jq
 ```
 
-### ParkingCapacityApp
+The worker keeps no schedule in memory: its state is in the database, and each
+refresh is one transaction, so it can be stopped at any time and the API keeps
+serving the last complete data.
 
-Main application controller:
+## Web panel
 
-```javascript
-// Access the app instance
-window.parkingApp
+`web/` is a static page in Italian (MapLibre GL, no build step). It is
+published by the `web panel` workflow: in the repository settings, Pages →
+Source must be **GitHub Actions**.
 
-// Load data
-parkingApp.loadData();
+Set the API URL and the MapTiler key in `web/config.js` (when MapTiler refuses
+the key, the official OSM vector tiles are used). To test locally:
 
-// Clear data
-parkingApp.clearData();
+```sh
+python -m http.server -d web 5173    # then open http://localhost:5173/?api=http://localhost:8082
 ```
 
-## Data Sources
+## Development
 
-- **Maps**: [OpenStreetMap](https://www.openstreetmap.org/) - © OpenStreetMap contributors
-- **Parking Data**: [Overpass API](https://overpass-api.de/) - Queries OSM database
-- **Map Library**: [Leaflet](https://leafletjs.com/) - Open-source mapping library
+```sh
+cd backend
+go vet ./...
+DATABASE_URL=postgresql://parking:parking@localhost:5432/parking go test ./...   # an empty test database; without DATABASE_URL only the unit tests run
+go build ./cmd/parking
+```
 
-## Browser Support
+| Package | |
+| --- | --- |
+| `cmd/parking` | Command line |
+| `internal/parking` | Classification of the tags |
+| `internal/feed` | The updater's feed and the refresh of the table |
+| `internal/worker` | Job loop |
+| `internal/api` | HTTP API |
+| `internal/db` | Pool, schema (`schema.sql`), checkpoints |
 
-- Chrome/Edge: Latest 2 versions
-- Firefox: Latest 2 versions
-- Safari: Latest 2 versions
-- Mobile browsers: iOS Safari, Chrome Mobile
+## Licences
 
-## Performance Considerations
-
-- **Zoom Level Restriction**: Data only loads at zoom ≤ 10 to reduce API calls and improve performance
-- **Caching**: Browser localStorage caches map position and preferences
-- **Marker Clustering**: For dense areas, consider adding a clustering library like Leaflet.markercluster
-
-## Troubleshooting
-
-### "Zoom in to level 10 or lower to load data"
-The map is zoomed in too far. Zoom out to see parking data.
-
-### "Overpass API error"
-- Check your internet connection
-- Verify the Overpass server URL is correct
-- Try the default Overpass server: `https://overpass-api.de/api/interpreter`
-- Overpass server might be temporarily unavailable
-
-### No markers appear
-- Ensure you're zoomed to level ≤ 10
-- Click "Load Data" button
-- The area might not have parking facilities tagged with capacity information in OSM
-- Check the browser console for error messages
-
-## Future Enhancements
-
-- Marker clustering for dense areas
-- Filtering by category
-- Real-time capacity updates
-- Historical statistics
-- Advanced search and filtering
-- Mobile app version
-- Export functionality
-
-## License
-
-This project follows the OpenStreetMap data license (ODbL 1.0). See OSM licensing information for details.
-
-## Contributing
-
-Contributions are welcome! Please ensure parking data is properly tagged in OpenStreetMap before submitting.
-
-## References
-
-- [OpenStreetMap Wiki - Parking](https://wiki.openstreetmap.org/wiki/Tag:amenity=parking)
-- [Overpass API Documentation](https://wiki.openstreetmap.org/wiki/Overpass_API)
-- [Leaflet Documentation](https://leafletjs.com/reference.html)
-- [OSMStreetLight Project](https://github.com/giopera/OSMStreetLight)
+- Code: see `LICENSE` (GPL-3.0).
+- OpenStreetMap data © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright).
+- Basemap: MapTiler, or the OSM vector tiles with the CC0 "colorful" style in `web/basemap/`.

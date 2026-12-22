@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Parcheggi · Capienza e posti riservati su OpenStreetMap</title>
+  <meta name="description" content="I parcheggi italiani di OpenStreetMap con la loro capienza e i posti riservati: disabili, famiglie, ricarica e altri.">
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="map"></main>
+
+  <!-- Stato: un pallino che si espande nella scheda informativa. -->
+  <section id="status" class="status" data-state="loading">
+    <button id="status-toggle" class="status-toggle" aria-expanded="false" aria-controls="status-body" title="Stato dei dati">
+      <span class="dot"></span><span class="status-label">Parcheggi</span>
+    </button>
+    <div id="status-body" class="status-body" hidden>
+      <h1>Parcheggi</h1>
+      <p class="sub">La capienza e i posti riservati dei parcheggi italiani su OpenStreetMap.</p>
+      <p id="totals" class="sub"></p>
+      <div id="status-details" class="details">Caricamento…</div>
+      <p class="small">Dati: © <a href="https://www.openstreetmap.org/copyright">contributori di OpenStreetMap</a> (ODbL).<br>
+        <a href="https://github.com/giopera/OSMParking">Codice sorgente</a> ·
+        <a href="https://charging.giope.re">CSCS: punti di ricarica</a> ·
+        <a href="https://fuel.giope.re">FSCS: distributori</a></p>
+    </div>
+  </section>
+
+  <!-- Legenda: clic su un nome per mostrare o nascondere la categoria. -->
+  <section class="legend" aria-label="Legenda">
+    <button id="legend-toggle" class="legend-toggle" type="button" aria-expanded="true" aria-controls="legend">
+      <span>Legenda</span><span class="lg-filtered" hidden>filtri attivi</span><span class="chev" aria-hidden="true"></span>
+    </button>
+    <div id="legend" class="legend-body"></div>
+  </section>
+
+  <!-- Su schermi piccoli i dettagli si aprono in un pannello dal basso. -->
+  <section id="sheet" class="sheet" hidden aria-label="Dettagli parcheggio">
+    <button id="sheet-close" class="sheet-close" type="button" aria-label="Chiudi">×</button>
+    <div id="sheet-body" class="sheet-body"></div>
+  </section>
+
+  <div id="loading" hidden>Caricamento…</div>
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
