@@ -3,6 +3,8 @@
 (function () {
   "use strict";
 
+  const { esc, HOVER, flash } = UI; // interfaccia comune (ui.js)
+
   const cfg = window.PARKING_CONFIG;
   const params = new URLSearchParams(location.search);
   const API = (params.get("api") || cfg.apiUrl).replace(/\/$/, "");
@@ -33,7 +35,6 @@
   const PCT = new Intl.NumberFormat("it-IT", { style: "percent", maximumFractionDigits: 1 });
   const DATE_FMT = new Intl.DateTimeFormat("it-IT", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Rome" });
   const fmtDate = (iso) => (iso && !isNaN(new Date(iso)) ? DATE_FMT.format(new Date(iso)) : "n/d");
-  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   function readJSON(key) { try { return JSON.parse(localStorage.getItem(key)); } catch (err) { return null; } }
 
   // Filtri: chiavi "k:<tipo>" e "r:<riservati>". Un oggetto è visibile se il suo
@@ -59,9 +60,8 @@
       btn.className = "lg-item";
       btn.type = "button";
       btn.setAttribute("aria-pressed", String(enabled.has(key)));
-      btn.title = desc;
       btn.innerHTML = `<span class="swatch" style="background:${color}"></span><span class="name">${name}</span>
-        <span class="lg-pct"></span><span class="tip">${desc}<span class="count"></span></span>`;
+        <span class="lg-n"></span><span class="tip">${desc}<span class="count"></span></span>`;
       btn.addEventListener("click", () => {
         enabled.has(key) ? enabled.delete(key) : enabled.add(key);
         btn.setAttribute("aria-pressed", String(enabled.has(key)));
@@ -73,18 +73,14 @@
       legendEl.appendChild(btn);
     }
   }
-  // Legenda richiudibile: chiusa di default sugli schermi piccoli.
-  const MOBILE = window.matchMedia("(max-width: 640px)");
-  const HOVER = window.matchMedia("(hover: hover)");
-  const legendToggle = document.getElementById("legend-toggle");
-  function setLegendOpen(open) {
-    legendEl.hidden = !open;
-    legendToggle.setAttribute("aria-expanded", String(open));
+  function showAll() {
+    ALL_KEYS.forEach((k) => enabled.add(k));
+    Object.values(legendItems).forEach((b) => b.setAttribute("aria-pressed", "true"));
+    localStorage.removeItem("pk-filters");
+    updateFilteredBadge();
+    render();
   }
-  legendToggle.addEventListener("click", () => setLegendOpen(legendEl.hidden));
-  setLegendOpen(!MOBILE.matches);
-  const updateFilteredBadge = () =>
-    (legendToggle.querySelector(".lg-filtered").hidden = ALL_KEYS.every((k) => enabled.has(k)));
+  const updateFilteredBadge = () => UI.setFiltered(!ALL_KEYS.every((k) => enabled.has(k)), showAll);
   updateFilteredBadge();
   legendGroup("Capienza", "k:", KINDS);
   legendGroup("Posti Riservati", "r:", [...RESERVED, NO_RESERVED]);
@@ -93,73 +89,16 @@
   function updateLegendShares(byKind, byReserved, total) {
     for (const key of ALL_KEYS) {
       const n = (key[0] === "k" ? byKind : byReserved)[key.slice(2)] || 0;
-      const el = legendItems[key].querySelector(".lg-pct");
+      const el = legendItems[key].querySelector(".lg-n");
       el.textContent = total ? PCT.format(n / total) : "";
       el.title = total ? `${NUM.format(n)} su ${NUM.format(total)} nella vista` : "";
     }
   }
 
-  // ---------------------------------------------------------------- stato
-  const statusEl = document.getElementById("status");
-  const statusBtn = document.getElementById("status-toggle");
-  const statusBody = document.getElementById("status-body");
-  function setOpen(open) {
-    statusBody.hidden = !open;
-    statusBtn.setAttribute("aria-expanded", String(open));
-  }
-  statusBtn.addEventListener("click", () => setOpen(statusBody.hidden));
-  document.addEventListener("keydown", (e) => e.key === "Escape" && setOpen(false));
-  document.getElementById("map").addEventListener("pointerdown", () => {
-    setOpen(false);
-    if (MOBILE.matches) setLegendOpen(false);
-  });
-
   // ---------------------------------------------------------------- mappa
-  const MAPTILER = !!cfg.maptilerKey;
-  if (MAPTILER) {
-    // Logo MapTiler con link, obbligatorio nel piano gratuito.
-    const logo = document.createElement("a");
-    logo.className = "maptiler-logo";
-    logo.href = "https://www.maptiler.com";
-    logo.target = "_blank";
-    logo.rel = "noopener";
-    logo.innerHTML = '<img src="https://api.maptiler.com/resources/logo.svg" alt="MapTiler logo">';
-    document.body.appendChild(logo);
-    document.body.classList.add("has-maptiler");
-  }
   // Senza posizione nell'indirizzo si riparte dall'ultima vista.
   const savedView = readJSON("pk-view");
-  const map = new maplibregl.Map({
-    container: "map",
-    style: MAPTILER
-      ? `https://api.maptiler.com/maps/${encodeURIComponent(cfg.maptilerMap || "openstreetmap")}/style.json?key=${encodeURIComponent(cfg.maptilerKey)}`
-      : cfg.fallbackStyleUrl || cfg.styleUrl,
-    center: savedView?.center || cfg.center,
-    zoom: savedView?.zoom ?? cfg.zoom,
-    hash: true,
-    // Il piano gratuito MapTiler richiede l'attribuzione sempre visibile.
-    attributionControl: { compact: !MAPTILER },
-    // Lo stile locale usa https://basemap.invalid/ per i propri sprite e font.
-    transformRequest: (url) => (url.startsWith("https://basemap.invalid/")
-      ? { url: new URL("basemap/" + url.slice(24), location.href).href } : undefined),
-  });
-  // Se MapTiler rifiuta la richiesta (chiave limitata ad altri domini, quota esaurita),
-  // si torna ai tile vettoriali ufficiali di OpenStreetMap.
-  if (MAPTILER && cfg.fallbackStyleUrl) {
-    let fellBack = false;
-    map.on("error", (e) => {
-      const status = e.error?.status;
-      if (fellBack || map.isStyleLoaded() || !(status >= 400) || !/api\.maptiler\.com/.test(e.error?.url || "")) return;
-      fellBack = true;
-      console.warn("MapTiler non disponibile, uso la mappa di base di OpenStreetMap", status);
-      document.querySelector(".maptiler-logo")?.remove();
-      document.body.classList.remove("has-maptiler");
-      map.setStyle(cfg.fallbackStyleUrl);
-    });
-  }
-  map.addControl(new maplibregl.NavigationControl(), "top-right");
-  map.addControl(new maplibregl.GeolocateControl({ trackUserLocation: false }), "top-right");
-  map.addControl(new maplibregl.ScaleControl(), "bottom-right");
+  const map = UI.createMap(cfg, savedView && { center: savedView.center || cfg.center, zoom: savedView.zoom ?? cfg.zoom });
 
   // ---------------------------------------------------------------- simboli
   // Un parcheggio è un cerchio con uno spicchio per categoria e, al centro, il
@@ -481,148 +420,6 @@
       <div class="hint">Clic per ingrandire</div></div>`;
   }
 
-  // ---------------------------------------------------------------- wiki OSM
-  // Ogni chiave della tabella rimanda alla sua pagina nella wiki di OSM; come in iD
-  // l'anteprima (descrizione, immagine, stato) viene dagli elementi Wikibase della
-  // wiki: al passaggio del mouse sui computer, con il pulsante ⓘ sui touch screen.
-  const WIKI = "https://wiki.openstreetmap.org";
-  const WIKI_STATUS = { Q13: "de facto", Q14: "in uso", Q15: "approvato", Q16: "rifiutato", Q17: "in votazione",
-    Q18: "bozza", Q19: "abbandonato", Q20: "proposto", Q5061: "deprecato" };
-  const wikiUrl = (title) => `${WIKI}/wiki/${encodeURIComponent(title.replace(/ /g, "_")).replace(/%3A/g, ":").replace(/%3D/g, "=")}`;
-  const wikiNorm = (t) => t.replace(/_/g, " ").replace(/^(\w)/, (c) => c.toUpperCase());
-
-  function wikiKey(k, v) {
-    const a = { k, v: v == null ? "" : String(v) };
-    return `<a class="wiki-k" href="${esc(wikiUrl(`Key:${k}`))}" target="_blank" rel="noopener" data-wiki="${esc(JSON.stringify(a))}">${esc(k)}</a>`
-      + `<button type="button" class="wiki-i" aria-label="Informazioni sul tag ${esc(k)}" title="Informazioni sul tag">ⓘ</button>`;
-  }
-
-  // Pagine candidate, dalla più specifica: Tag:k=v, Key:k e poi le chiavi "madri"
-  // (socket:type2:output → socket:type2 → socket) per le sottochiavi senza pagina.
-  function wikiTitles(k, v) {
-    const t = [];
-    if (v && !v.includes(";") && v.length <= 100) t.push(`Tag:${k}=${v}`);
-    const parts = k.split(":");
-    for (let i = parts.length; i > 0 && t.length < 5; i--) t.push(`Key:${parts.slice(0, i).join(":")}`);
-    return t;
-  }
-
-  const wikiCache = new Map();
-  function wikiInfo(k, v) {
-    const key = `${k}\u0000${v}`;
-    if (!wikiCache.has(key)) wikiCache.set(key, wikiFetch(k, v).catch((err) => { wikiCache.delete(key); throw err; }));
-    return wikiCache.get(key);
-  }
-  async function wikiFetch(k, v) {
-    const titles = wikiTitles(k, v);
-    const q = new URLSearchParams({ action: "wbgetentities", sites: "wiki", titles: titles.join("|"),
-      props: "descriptions|claims|sitelinks", languages: "it|en", languagefallback: "1",
-      origin: "*", format: "json", formatversion: "2" });
-    const res = await fetch(`${WIKI}/w/api.php?${q}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const byTitle = {};
-    for (const e of Object.values((await res.json()).entities || {}))
-      if (!e.missing && e.sitelinks?.wiki) byTitle[wikiNorm(e.sitelinks.wiki.title)] = e;
-    const i = titles.findIndex((t) => byTitle[wikiNorm(t)]);
-    if (i < 0) return null;
-    const e = byTitle[wikiNorm(titles[i])], claims = e.claims || {};
-    const val = (p) => claims[p]?.[0]?.mainsnak?.datavalue?.value;
-    // P31: pagina della documentazione per lingua (italiana se c'è); P4/P28: immagine; P6: stato.
-    const docs = (claims.P31 || []).map((c) => c.mainsnak?.datavalue?.value).filter(Boolean);
-    const doc = docs.find((d) => d.language === "it") || docs.find((d) => d.language === "en");
-    let image = null;
-    if (val("P4")) image = `https://commons.wikimedia.org/w/index.php?title=Special:Redirect/file/${encodeURIComponent(val("P4"))}&width=240`;
-    else if (val("P28")) image = `${WIKI}/w/index.php?title=Special:Redirect/file/${encodeURIComponent(val("P28"))}&width=240`;
-    const title = e.sitelinks.wiki.title;
-    return { title, exact: i === 0 || (i === 1 && titles[0].startsWith("Tag:")),
-      url: wikiUrl(doc ? doc.text : title), description: e.descriptions?.it?.value || e.descriptions?.en?.value || "",
-      image, status: WIKI_STATUS[val("P6")?.id] || null };
-  }
-
-  function wikiCardHTML(info, k) {
-    if (!info) return `<div class="wiki-card"><div class="wiki-desc">Nessuna documentazione per <b>${esc(k)}</b> nella wiki di OSM.</div>
-      <a href="${esc(wikiUrl(`Key:${k}`))}" target="_blank" rel="noopener">Cerca nella wiki →</a></div>`;
-    return `<div class="wiki-card">
-      ${info.image ? `<img src="${esc(info.image)}" alt="" loading="lazy" onerror="this.remove()">` : ""}
-      <div class="wiki-title">${esc(info.title)}${info.status ? ` <span class="wiki-status">${esc(info.status)}</span>` : ""}</div>
-      ${info.exact ? "" : `<div class="wiki-note">Nessuna pagina per ${esc(k)}: documentazione della chiave più generica.</div>`}
-      ${info.description ? `<div class="wiki-desc">${esc(info.description)}</div>` : ""}
-      <a href="${esc(info.url)}" target="_blank" rel="noopener">Apri nella wiki di OSM →</a></div>`;
-  }
-
-  async function wikiFill(link, target) {
-    const { k, v } = JSON.parse(link.dataset.wiki);
-    target.innerHTML = '<div class="wiki-card"><div class="wiki-desc">Caricamento…</div></div>';
-    let info;
-    try { info = await wikiInfo(k, v); } catch (err) {
-      target.innerHTML = `<div class="wiki-card"><div class="wiki-desc">Wiki di OSM non raggiungibile (${esc(err.message)}).</div></div>`;
-      return;
-    }
-    if (info) link.href = info.url;
-    target.innerHTML = wikiCardHTML(info, k);
-  }
-
-  // Touch: ⓘ apre/chiude l'anteprima in una riga sotto il tag, come in iD.
-  document.addEventListener("click", (e) => {
-    const b = e.target.closest(".wiki-i");
-    if (!b) return;
-    e.preventDefault();
-    const tr = b.closest("tr"), next = tr.nextElementSibling;
-    if (next?.classList.contains("wiki-row")) { next.remove(); b.classList.remove("on"); return; }
-    const row = document.createElement("tr");
-    row.className = "wiki-row";
-    row.innerHTML = `<td colspan="${tr.children.length}"></td>`;
-    tr.after(row);
-    b.classList.add("on");
-    wikiFill(b.previousElementSibling, row.firstChild);
-  });
-
-  // Mouse: anteprima fluttuante dopo un breve indugio sul nome del tag.
-  if (HOVER.matches) {
-    const tip = document.createElement("div");
-    tip.className = "wiki-tip";
-    tip.hidden = true;
-    document.body.appendChild(tip);
-    let showT, hideT, cur = null;
-    const hide = () => { clearTimeout(showT); hideT = setTimeout(() => { tip.hidden = true; cur = null; }, 150); };
-    tip.addEventListener("mouseenter", () => clearTimeout(hideT));
-    tip.addEventListener("mouseleave", hide);
-    // Lo scorrimento del popup sposterebbe il tag sotto l'anteprima: meglio chiuderla.
-    document.addEventListener("scroll", (e) => { if (!tip.contains(e.target)) { tip.hidden = true; cur = null; } }, true);
-    document.addEventListener("mouseover", (e) => {
-      const a = e.target.closest?.(".wiki-k");
-      if (!a || a === cur) return;
-      clearTimeout(hideT); clearTimeout(showT);
-      showT = setTimeout(() => {
-        cur = a;
-        const r = a.getBoundingClientRect();
-        tip.hidden = false;
-        tip.style.left = `${Math.max(8, Math.min(r.left, innerWidth - tip.offsetWidth - 8))}px`;
-        const below = r.bottom + 6, h = 260;
-        tip.style.top = below + h < innerHeight ? `${below}px` : "";
-        tip.style.bottom = below + h < innerHeight ? "" : `${innerHeight - r.top + 6}px`;
-        wikiFill(a, tip).then(() => { tip.style.left = `${Math.max(8, Math.min(r.left, innerWidth - tip.offsetWidth - 8))}px`; });
-      }, 300);
-    });
-    document.addEventListener("mouseout", (e) => {
-      const a = e.target.closest?.(".wiki-k");
-      if (a && !a.contains(e.relatedTarget)) hide();
-    });
-  }
-
-  // Pannello dal basso per i telefoni: stessa interfaccia minima di un Popup.
-  const sheetEl = document.getElementById("sheet"), sheetBody = document.getElementById("sheet-body");
-  const closeSheet = () => { if (sheetEl.hidden) return; sheetEl.hidden = true; sheetBody.innerHTML = ""; opened++; showShape(null); };
-  document.getElementById("sheet-close").addEventListener("click", closeSheet);
-  document.addEventListener("keydown", (e) => e.key === "Escape" && closeSheet());
-  function openSheet(lngLat) {
-    sheetEl.hidden = false;
-    // Sposta la mappa perché il parcheggio resti visibile sopra il pannello.
-    // (il pannello occupa al massimo il 62% dell'altezza: il parcheggio va al centro della parte libera)
-    map.easeTo({ center: lngLat, offset: [0, -map.getContainer().clientHeight * 0.31], duration: 300 });
-    return { setHTML(h) { sheetBody.innerHTML = h; sheetBody.scrollTop = 0; return this; } };
-  }
-
   // ---------------------------------------------------------------- dettagli
   const CAPACITY_NAME = {
     capacity: "Posti Totali", "capacity:disabled": "Disabili", "capacity:parent": "Famiglie", "capacity:parents": "Famiglie",
@@ -651,28 +448,18 @@
     const { lat, lon, select } = JSON.parse(b.dataset.josm), d = 0.0008;
     const q = new URLSearchParams({ left: (lon - d).toFixed(6), right: (lon + d).toFixed(6), bottom: (lat - d).toFixed(6),
       top: (lat + d).toFixed(6), select, changeset_comment: CHANGESET.comment, changeset_hashtags: CHANGESET.hashtags });
-    const label = b.dataset.label || (b.dataset.label = b.textContent);
     try {
       await fetch(`${JOSM}/load_and_zoom?${q}`, { mode: "no-cors" });
-      b.textContent = "Inviato a JOSM ✓";
+      flash(b, "Inviato a JOSM ✓");
     } catch (err) {
-      b.textContent = "JOSM non risponde (controllo remoto attivo?)";
+      flash(b, "JOSM non risponde (controllo remoto attivo?)");
     }
-    setTimeout(() => (b.textContent = label), 2500);
   });
 
   const showShape = (geometry) => map.getSource("shape")?.setData(geometry ? { type: "Feature", properties: {}, geometry } : empty);
-  let opened = 0; // solo l'ultimo popup aperto può disegnare il contorno
 
   async function openPopup(id, lngLat) {
-    const turn = ++opened;
-    showShape(null);
-    let popup;
-    if (MOBILE.matches) popup = openSheet(lngLat).setHTML("Caricamento…");
-    else {
-      popup = new maplibregl.Popup({ maxWidth: "420px" }).setLngLat(lngLat).setHTML("Caricamento…").addTo(map);
-      popup.on("close", () => { if (turn === opened) { opened++; showShape(null); } });
-    }
+    const popup = UI.openDetails(lngLat, () => showShape(null));
     let d;
     try {
       const res = await fetch(`${API}/v1/parkings/${encodeURIComponent(id)}`);
@@ -680,10 +467,10 @@
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       d = await res.json();
     } catch (err) {
-      if (turn === opened) popup.setHTML(`Impossibile caricare i dettagli: ${esc(err.message)}`);
+      popup.setHTML(`Impossibile caricare i dettagli: ${esc(err.message)}`);
       return;
     }
-    if (turn !== opened) return; // chiuso, o ne è stato aperto un altro
+    if (!popup.isOpen()) return; // chiuso, o ne è stato aperto un altro
     const p = d.properties, tags = p.tags, [lon, lat] = d.geometry.coordinates;
     showShape(p.shape);
     const space = p.kind === "space";
@@ -706,19 +493,13 @@
         <a class="ed${p.kind === "none" || p.kind === "partial" ? " primary" : ""}" href="${esc(idUrl)}" target="_blank" rel="noopener">${
           p.kind === "none" || p.kind === "partial" ? "Aggiungi la capienza in iD" : "Modifica in iD"}</a>
         <button type="button" class="ed" data-josm="${esc(JSON.stringify({ lat, lon, select: type + num }))}">Apri in JOSM</button></div>
-      <details class="tags"><summary>Tutti i tag (${NUM.format(Object.keys(tags).length)})</summary>
-        <table class="diff-table">${Object.keys(tags).sort().map((k) =>
-          `<tr><th>${wikiKey(k, tags[k])}</th><td>${esc(tags[k])}</td></tr>`).join("")}</table></details>
+      ${UI.tagsTable(tags)}
       <div class="muted small-note">Ultima modifica su OSM: ${fmtDate(p.edited_at)} (versione ${NUM.format(p.version)})</div>
     </div>`);
-    // Aprendo i tag il popup si allunga: va riposizionato perché resti nella mappa.
-    if (popup instanceof maplibregl.Popup)
-      popup.getElement().querySelector("details.tags").addEventListener("toggle", () => popup.setLngLat(popup.getLngLat()));
   }
 
   // ---------------------------------------------------------------- stato dei dati
   async function loadStatus() {
-    const el = document.getElementById("status-details");
     try {
       const res = await fetch(`${API}/v1/status`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -729,17 +510,13 @@
       if (errors.length) { state = "bad"; text = "Problema di aggiornamento: " + errors.join(", "); }
       else if (!s.osm || s.osm.feed_status !== "ready" || !s.data) { state = "updating"; text = "Importazione dei dati OSM in corso"; }
       else if (lagMin > 60) { state = "updating"; text = "Aggiornamento dei dati OSM in corso"; }
-      statusEl.dataset.state = state;
-      statusBtn.title = text;
-      el.innerHTML = `<div class="state">${esc(text)}</div>
+      UI.setStatus(state, text, `
         <div>Dati OSM aggiornati al: ${fmtDate(s.osm?.data_timestamp)}</div>
-        <div>Mappa aggiornata ai dati OSM del: ${fmtDate(s.current_as_of)}</div>`;
+        <div>Mappa aggiornata ai dati OSM del: ${fmtDate(s.current_as_of)}</div>`);
       // Dati nuovi sul server: la mappa si aggiorna senza ricaricare la pagina.
       if (generation !== null && s.data && s.data.generation !== generation) { cache.clear(); generation = null; update(); }
     } catch (err) {
-      statusEl.dataset.state = "bad";
-      statusBtn.title = "API non raggiungibile";
-      el.innerHTML = `<div class="state">API non raggiungibile</div><div>${esc(API)}</div>`;
+      UI.setStatus("bad", "API non raggiungibile", `<div>${esc(API)}</div>`);
     }
   }
 
