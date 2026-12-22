@@ -172,7 +172,7 @@
   map.on("mouseleave", "parkings", () => (map.getCanvas().style.cursor = ""));
   map.on("click", "parkings", (e) => {
     const f = e.features[0];
-    openPopup(f.properties.id, f.geometry.coordinates);
+    openPopup(f.properties.id, UI.pointOf(f));
   });
   map.on("load", update);
   map.on("moveend", () => {
@@ -302,7 +302,7 @@
         if (inView) tally(p.kind, p.reserved, 1);
         if (!passes(p.kind, p.reserved)) continue;
         points.push({ type: "Feature", geometry: f.geometry,
-          properties: { id: p.id, icon: iconKey(p), order: p.kind === "none" ? 0 : 1 + p.reserved.length } });
+          properties: { id: p.id, lon, lat, icon: iconKey(p), order: p.kind === "none" ? 0 : 1 + p.reserved.length } });
       }
     }
     map.getSource("parkings").setData({ type: "FeatureCollection", features: points });
