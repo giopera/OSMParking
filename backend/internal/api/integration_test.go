@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -21,7 +22,7 @@ import (
 // The updater's side of the database, as its clients see it.
 const fakeUpdater = `
 	DROP SCHEMA IF EXISTS osm_feeds, osmu CASCADE;
-	DROP TABLE IF EXISTS kv_state, parking;
+	DROP TABLE IF EXISTS kv_state, parking, facility;
 	CREATE EXTENSION IF NOT EXISTS postgis;
 	CREATE SCHEMA osmu;
 	CREATE SCHEMA osm_feeds;
@@ -156,7 +157,7 @@ func TestFeedToAPI(t *testing.T) {
 		t.Fatalf("clusters %v", fc)
 	}
 	p := fs[0].(map[string]any)["properties"].(map[string]any)
-	want := map[string]any{"capacity|disabled": 1.0, "none|": 1.0, "space|disabled": 1.0}
+	want := map[string]any{"capacity|disabled|car|": 1.0, "none||car|": 1.0, "space|disabled|car|": 1.0}
 	if p["count"] != 3.0 || !reflect.DeepEqual(p["counts"], want) {
 		t.Fatalf("cluster %v", p)
 	}
@@ -182,7 +183,7 @@ func TestFeedToAPI(t *testing.T) {
 	for path, code := range map[string]int{
 		"/v1/parkings/n99": 404, "/v1/parkings/n4": 404, "/v1/parkings/x1": 400, "/v1/parkings": 400,
 		"/v1/parkings?bbox=1,2,3": 400, "/v1/parkings?bbox=9,45,8,46": 400, "/v1/parkings?bbox=NaN,1,2,3": 400,
-		"/v1/parkings?bbox=6,35,19,48&kinds=x": 400, "/v1/parkings?bbox=6,35,19,48&limit=0": 400,
+		"/v1/parkings?bbox=6,35,19,48&kinds=x": 400, "/v1/parkings?bbox=6,35,19,48&vehicles=x": 400, "/v1/parkings?bbox=6,35,19,48&problems=x": 400, "/v1/parkings?bbox=6,35,19,48&limit=0": 400,
 		"/healthz": 200, "/nothing": 404, "/openapi.json": 200,
 	} {
 		if r, _ := get(t, h, path); r.Code != code {
@@ -207,6 +208,65 @@ func TestFeedToAPI(t *testing.T) {
 	exec("UPDATE osmu.subscription SET data_version = 4")
 	if d := step(w); d.Generation != 2 || d.DataVersion != 4 {
 		t.Fatalf("%+v", d)
+	}
+
+	// Checks: flags come and go with the objects around the parkings.
+	version := 4
+	flags := func(sql string) map[string]string {
+		t.Helper()
+		version++
+		exec(sql + fmt.Sprintf("; UPDATE osmu.subscription SET data_version = %d", version))
+		step(w)
+		_, fc := get(t, h, "/v1/parkings?bbox=9.4,45.4,9.6,45.6")
+		out := map[string]string{}
+		for _, f := range fc["features"].([]any) {
+			p := f.(map[string]any)["properties"].(map[string]any)
+			fs, _ := p["flags"].([]any)
+			out[p["id"].(string)] = strings.Trim(fmt.Sprint(fs), "[]")
+		}
+		return out
+	}
+	add := func(id int, tags, wkt string) string {
+		return fmt.Sprintf(`; INSERT INTO osm_feeds.parking_osm (osm_type, osm_id, version, timestamp, tags, geom, point)
+			SELECT CASE ST_Dimension(g) WHEN 0 THEN 'n' ELSE 'w' END, %d, 1, '2026-01-01', '%s', g, ST_Centroid(g) FROM ST_GeomFromText('%s', 4326) g`, id, tags, wkt)
+	}
+	const area = "POLYGON((9.5 45.5, 9.501 45.5, 9.501 45.501, 9.5 45.501, 9.5 45.5))" // about 78 x 111 m
+	for _, c := range []struct {
+		name, sql string
+		want      map[string]string
+	}{
+		{"alone", "SELECT" + add(50, `{"amenity": "parking", "parking": "underground", "fee": "yes", "capacity": "100"}`, area) +
+			add(51, `{"amenity": "bicycle_parking"}`, "POINT(9.5005 45.5005)"), map[string]string{"w50": "no_entrance no_payment", "n51": ""}},
+		{"entrance and gate", "SELECT" + add(52, `{"amenity": "parking_entrance"}`, "POINT(9.5015 45.5)") +
+			add(53, `{"barrier": "lift_gate"}`, "POINT(9.5005 45.4996)"), map[string]string{"w50": "", "n51": ""}},
+		{"gate too far", "UPDATE osm_feeds.parking_osm SET geom = ST_SetSRID(ST_MakePoint(9.5005, 45.498), 4326), updated_at = clock_timestamp() WHERE osm_id = 53",
+			map[string]string{"w50": "no_payment", "n51": ""}},
+		{"ticket machine there", `UPDATE osm_feeds.parking_osm SET tags = '{"vending": "parking_tickets"}', geom = ST_SetSRID(ST_MakePoint(9.5005, 45.4985), 4326), updated_at = clock_timestamp() WHERE osm_id = 53`,
+			map[string]string{"w50": "", "n51": ""}},
+		{"entrance removed", "DELETE FROM osm_feeds.parking_osm WHERE osm_id = 52", map[string]string{"w50": "no_entrance", "n51": ""}},
+		{"surface, too small, with a node inside", `UPDATE osm_feeds.parking_osm SET tags = '{"amenity": "parking", "capacity": "9000", "capacity:disabled": "1"}', updated_at = clock_timestamp() WHERE osm_id = 50` +
+			add(54, `{"amenity": "parking"}`, "POINT(9.5005 45.5005)") + add(55, `{"amenity": "parking_space", "parking_space": "disabled", "capacity": "2"}`, "POINT(9.5002 45.5005)"),
+			map[string]string{"w50": "disabled_spaces capacity_area", "n51": "", "n54": "duplicate", "n55": ""}},
+		{"area removed", "DELETE FROM osm_feeds.parking_osm WHERE osm_id = 50", map[string]string{"n51": "", "n54": "", "n55": ""}},
+	} {
+		if got := flags(c.sql); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+	if got := ids("&vehicles=bicycle"); !reflect.DeepEqual(got, map[string]bool{"n51": true}) {
+		t.Errorf("bicycles: %v", got)
+	}
+
+	// A version with other filters waits for the updater to know them.
+	exec(`UPDATE kv_state SET value = '{"at": "2026-12-22T08:00:00Z", "filters": ["nwr/amenity=parking"]}' WHERE key = 'feed.registered';
+		UPDATE osm_feeds.parking_osm SET updated_at = clock_timestamp() WHERE osm_id = 54; UPDATE osmu.subscription SET data_version = 99`)
+	before := state(t, ctx, pool)
+	if changed, err := feed.Sync(ctx, cfg, pool); err != nil || changed {
+		t.Fatalf("read a feed with old filters: %v %v", changed, err)
+	}
+	n := registered
+	if d := step(w); registered != n+1 || d.Generation != before.Generation+1 {
+		t.Fatalf("%+v after %+v, registered %d after %d", d, before, registered, n)
 	}
 }
 

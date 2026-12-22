@@ -10,8 +10,8 @@ CREATE TABLE IF NOT EXISTS kv_state (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
--- One row per OSM object of the feed, with what the map needs. Tags and
--- geometry are not copied: the details endpoint reads them from the feed.
+-- One row per parking or single space of the feed, with what the map and the
+-- checks need. Tags are not copied: the details endpoint reads them from the feed.
 CREATE TABLE IF NOT EXISTS parking (
     osm_type   char(1) NOT NULL,
     osm_id     bigint NOT NULL,
@@ -23,3 +23,26 @@ CREATE TABLE IF NOT EXISTS parking (
     PRIMARY KEY (osm_type, osm_id)
 );
 CREATE INDEX IF NOT EXISTS parking_geom_idx ON parking USING gist (geom);
+
+-- Added in 1.1: rows of an earlier version are filled at the next refresh.
+ALTER TABLE parking
+    ADD COLUMN IF NOT EXISTS vehicle   smallint NOT NULL DEFAULT 0,  -- Vehicle
+    ADD COLUMN IF NOT EXISTS shape     geometry(Geometry, 4326),     -- as mapped: a point or an area
+    ADD COLUMN IF NOT EXISTS disabled  integer,                      -- the number in capacity:disabled=*
+    ADD COLUMN IF NOT EXISTS level     smallint NOT NULL DEFAULT 0,  -- Level*
+    ADD COLUMN IF NOT EXISTS checks    smallint NOT NULL DEFAULT 0,  -- bit mask: Check*, what to look for around it
+    ADD COLUMN IF NOT EXISTS tag_flags integer NOT NULL DEFAULT 0,   -- bit mask: Flag, from the tags alone
+    ADD COLUMN IF NOT EXISTS flags     integer NOT NULL DEFAULT 0;   -- bit mask: Flag, all of them
+CREATE INDEX IF NOT EXISTS parking_shape_idx ON parking USING gist (shape);
+
+-- What the checks look for near a parking: entrances, barriers, ticket
+-- machines, charging stations. Not shown on the map.
+CREATE TABLE IF NOT EXISTS facility (
+    osm_type   char(1) NOT NULL,
+    osm_id     bigint NOT NULL,
+    kind       smallint NOT NULL,           -- bit mask: Facility
+    shape      geometry(Geometry, 4326) NOT NULL,
+    feed_at    timestamptz NOT NULL,
+    PRIMARY KEY (osm_type, osm_id)
+);
+CREATE INDEX IF NOT EXISTS facility_shape_idx ON facility USING gist (shape);

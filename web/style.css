@@ -1,3 +1,20 @@
 /* Stili del solo sito; quelli comuni sono in ui.css. */
-.popup .badge { text-shadow: 0 0 2px rgba(0,0,0,.45); }
+
+/* ---------- legenda: simboli */
+.lg-item .glyph { display: grid; place-items: center; width: 20px; height: 20px; margin: 0 -3px; flex: none; border-radius: 50%; background: #475569; color: #fff;
+  transition: opacity .15s, transform .15s; }
+.lg-item .glyph .icon { width: 13px; height: 13px; stroke-width: 2.2; }
+.lg-item .swatch.ring { border: 3px solid; }
+.lg-item .swatch.ring.none { border-style: dashed; border-width: 2px; }
+.lg-item .swatch.problem { width: 10px; height: 10px; margin: 0 2px; }
+.pie-details .sw.ring { border: 2px solid; }
+.pie-details .icon { width: 14px; height: 14px; margin: 0 4px 0 -2px; vertical-align: -3px; }
+
+/* ---------- dettagli */
+.popup .badge.light { color: #18202c; }
 .popup table.capacity td { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.popup table.facts th { width: 45%; color: var(--muted); }
+.popup .problems { margin-top: 10px; padding: 9px 12px; border-radius: 10px; background: #fff4ed; color: #7c2d12; font-size: 13px; }
+.popup .problems ul { margin: 4px 0 0; padding-left: 16px; }
+.popup .problems li + li { margin-top: 4px; }
+.popup .problems li::marker { color: #ea580c; }

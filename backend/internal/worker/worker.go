@@ -67,13 +67,14 @@ func (w *Worker) run(ctx context.Context, name string, job func() error) bool {
 func (w *Worker) Step(ctx context.Context) error {
 	// Register the feed (idempotent). If the updater's API is down the feed
 	// keeps working, as long as the subscription exists in the database.
-	var registered time.Time
-	if _, err := db.GetState(ctx, w.pool, "feed.registered_at", &registered); err != nil {
+	var reg feed.Registration
+	if _, err := db.GetState(ctx, w.pool, "feed.registered", &reg); err != nil {
 		return err
 	}
-	if time.Since(registered) >= w.cfg.FeedRegisterInterval &&
+	if (!reg.Current() || time.Since(reg.At) >= w.cfg.FeedRegisterInterval) &&
 		w.run(ctx, "osm_feed", func() error { return feed.Register(ctx, w.cfg) }) {
-		if err := db.SetState(ctx, w.pool, "feed.registered_at", time.Now().UTC()); err != nil {
+		reg = feed.Registration{At: time.Now().UTC(), Filters: parking.Filters}
+		if err := db.SetState(ctx, w.pool, "feed.registered", reg); err != nil {
 			return err
 		}
 	}
