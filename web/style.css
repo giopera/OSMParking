@@ -18,3 +18,6 @@
 .popup .problems ul { margin: 4px 0 0; padding-left: 16px; }
 .popup .problems li + li { margin-top: 4px; }
 .popup .problems li::marker { color: #ea580c; }
+
+/* ---------- tema scuro */
+[data-theme="dark"] .popup .problems { background: #3a2115; color: #fdc9a5; }
