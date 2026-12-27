@@ -159,7 +159,7 @@ python -m http.server -d web 5173    # then open http://localhost:5173/?api=http
 ```
 
 `web/ui.css` and `web/ui.js` (header, site menu, place search, status, details panel, tag tables, editor
-links) are the same files in all five map sites: charging, fuel, parking, signs and lights. The
+links) are the same files in all the giope.re map sites, and so is `web/vendor/` (MapLibre GL 4.7.1). The
 `data-site` attribute of `<body>` selects the site. After a change, copy both files to the other
 repositories.
 
