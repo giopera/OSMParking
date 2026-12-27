@@ -59,7 +59,7 @@
   const KIND = Object.fromEntries(KINDS.map(([t, color, name, desc]) => [t, { color, name, desc }]));
   const RES = Object.fromEntries(RESERVED.map(([t, color, name, desc]) => [t, { color, name, desc }]));
   const OSM_TYPE = { n: "node", w: "way", r: "relation" };
-  const NUM = new Intl.NumberFormat("it-IT");
+  const NUM = new Intl.NumberFormat("it-IT", { useGrouping: "always" }); // 5.642, non 5642
   const PCT = new Intl.NumberFormat("it-IT", { style: "percent", maximumFractionDigits: 1 });
   const DATE_FMT = new Intl.DateTimeFormat("it-IT", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Rome" });
   const fmtDate = (iso) => (iso && !isNaN(new Date(iso)) ? DATE_FMT.format(new Date(iso)) : "n/d");
@@ -123,6 +123,7 @@
     `<span class="swatch ring${t === "no_reserved" ? " none" : ""}" style="border-color:${color}"></span>`);
   legendGroup("Controlli", "p:", PROBLEMS, (color, t) => `<span class="swatch ${t === "yes" ? "problem" : ""}" style="background:${color}"></span>`);
 
+  const national = {}; // totali in Italia, da /v1/stats
   // Oggetti di ogni categoria nella vista (prima dei filtri).
   function updateLegendCounts(tally, total) {
     for (const key of ALL_KEYS) {
@@ -130,6 +131,9 @@
       const el = legendItems[key].querySelector(".lg-n");
       el.textContent = total ? NUM.format(n) : "";
       el.title = total ? `${PCT.format(n / total)} di ${NUM.format(total)} nella vista` : "";
+      // Nella spiegazione il totale in Italia, se non è già il numero della riga.
+      const all = national[key];
+      legendItems[key].querySelector(".count").innerHTML = all === undefined || all === n ? "" : ` · <b>${NUM.format(all)}</b> in Italia`;
     }
   }
 
@@ -219,7 +223,7 @@
     const f = e.features[0];
     openPopup(f.properties.id, UI.pointOf(f));
   });
-  map.on("load", () => { update(); openFromAddress(); });
+  map.once("style.load", openFromAddress);
   map.on("moveend", () => {
     const c = map.getCenter();
     localStorage.setItem("pk-view", JSON.stringify({ center: [c.lng, c.lat], zoom: map.getZoom() }));
@@ -283,27 +287,26 @@
     try {
       const q = new URLSearchParams({ bbox: tileBbox(z, x, y).map((v) => v.toFixed(6)).join(","),
                                       limit: String(z >= POINTS_FROM_TZ ? TILE_LIMIT : 1), grid: String(GRID) });
-      const res = await fetch(`${API}/v1/parkings?${q}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const fc = await res.json();
+      const fc = await UI.getJSON(`${API}/v1/parkings?${q}`);
       if (generation !== null && fc.generation !== generation) cache.clear(); // nuovi dati sul server
       generation = fc.generation;
       remember(key, { clustered: !!fc.clustered, features: fc.features });
     } catch (err) {
       console.error(key, err);
+      failure = err;
     } finally {
       pending.delete(key);
     }
   }
 
-  let loads = 0;
+  let loads = 0, failure = null, warned = false;
   async function update() {
     const missing = visibleTiles().filter(([z, x, y]) => !cached(z, x, y));
     render();
     if (!missing.length) return;
     const loading = document.getElementById("loading");
     loading.hidden = false;
-    loads++;
+    if (loads++ === 0) failure = null;
     // Al massimo 6 richieste in parallelo.
     await Promise.all(Array.from({ length: Math.min(6, missing.length) }, async () => {
       while (missing.length) {
@@ -311,7 +314,12 @@
         render();
       }
     }));
-    if (--loads === 0) loading.hidden = true;
+    if (--loads > 0) return;
+    loading.hidden = true;
+    // Senza questo avviso una mappa vuota sembrerebbe un posto senza parcheggi.
+    if (failure) UI.notice(UI.errorText(failure), "Riprova", () => { update(); loadStatus(); loadStats(); });
+    else if (warned) UI.notice();
+    warned = !!failure;
   }
 
   // ---------------------------------------------------------------- disegno
@@ -324,7 +332,6 @@
   };
 
   function render() {
-    if (!map.getSource("parkings")) return;
     const seen = new Set(), used = new Set(), points = [], clusters = [];
     const counts = {};
     const [w, s, e, n] = map.getBounds().toArray().flat();
@@ -356,7 +363,7 @@
           properties: { id: p.id, lon, lat, icon: iconKey(o), scale: iconScale(o), order: p.kind === "none" ? 0 : 1 + p.reserved.length } });
       }
     }
-    map.getSource("parkings").setData({ type: "FeatureCollection", features: points });
+    map.getSource("parkings")?.setData({ type: "FeatureCollection", features: points }); // gli aggregati non aspettano la mappa di base
     renderClusters(clusters);
     updateLegendCounts(counts, total);
   }
@@ -481,14 +488,15 @@
     const row = (sw, name, n) => `<tr><td>${sw}${name}</td><td class="n">${PCT.format(n / c.total)}</td><td class="n">${NUM.format(n)}</td></tr>`;
     const rows = (defs, counts, sw) => defs.filter(([t]) => counts[t]).map(([t, v, name]) => row(sw(v), name, counts[t])).join("");
     const dot = (color) => `<span class="sw" style="background:${color}"></span>`;
+    const group = (title, body) => (body ? `<tr class="group"><th colspan="3">${title}</th></tr>${body}` : "");
     const groups = [
       rows(VEHICLES, c.vehicles, glyph),
-      rows(KINDS, c.kinds, dot),
-      rows(RESERVED, c.reserved, (color) => `<span class="sw ring" style="border-color:${color}"></span>`),
-      c.problems ? row(dot(PROBLEM_COLOR), "Con Problemi", c.problems) : "",
-    ].filter(Boolean);
+      group("Anello Esterno: Capienza", rows(KINDS, c.kinds, dot)),
+      group("Anello Centrale: Posti Riservati", rows(RESERVED, c.reserved, (color) => `<span class="sw ring" style="border-color:${color}"></span>`)),
+      group("Anello Interno: Controlli", c.problems ? row(dot(PROBLEM_COLOR), "Con Problemi", c.problems) : ""),
+    ];
     return `<div class="pie-details"><b>${NUM.format(c.total)} tra parcheggi e posti singoli</b>
-      <table>${groups.join('<tr class="sep"><td colspan="3"></td></tr>')}</table>
+      <table>${groups.join("")}</table>
       <div class="hint">Clic per ingrandire</div></div>`;
   }
 
@@ -586,6 +594,7 @@
     showShape(p.shape);
     const space = p.kind === "space", vehicle = p.vehicle || "car", flags = p.flags || [];
     const title = space ? "Posto riservato" : vehicle === "car" ? "Parcheggio" : `Parcheggio per ${VEH[vehicle].name.toLowerCase()}`;
+    const incomplete = p.kind === "none" || p.kind === "partial";
     const facts = FACTS.filter(([k]) => tags[k]);
     const type = OSM_TYPE[p.id[0]], num = p.id.slice(1);
     const address = [tags["addr:street"], tags["addr:housenumber"]].filter(Boolean).join(", ");
@@ -608,8 +617,8 @@
       <div class="links"><a href="${esc(p.url)}" target="_blank" rel="noopener">OSM ${type}/${num}</a>
         ${site ? `<a href="${esc(site)}" target="_blank" rel="noopener">Sito web</a>` : ""}</div>
       <div class="editors">
-        <a class="ed primary" href="${esc(idUrl)}" target="_blank" rel="noopener">${
-          p.kind === "none" || p.kind === "partial" ? "Aggiungi la capienza in iD" : "Modifica in iD"}</a>
+        <a class="ed${incomplete || flags.length ? " primary" : ""}" href="${esc(idUrl)}" target="_blank" rel="noopener">${
+          incomplete ? "Aggiungi la capienza in iD" : "Modifica in iD"}</a>
         <button type="button" class="ed" data-josm="${esc(JSON.stringify({ lat, lon, select: type + num }))}">Apri in JOSM</button></div>
       ${UI.tagsTable(tags)}
       <div class="muted small-note">Ultima modifica su OSM: ${fmtDate(p.edited_at)} (versione ${NUM.format(p.version)})</div>
@@ -643,10 +652,8 @@
       const s = await (await fetch(`${API}/v1/stats`)).json();
       const total = { v: s.vehicles && ((t) => s.vehicles[t].total + (t === "car" ? s.kinds.space : 0)), k: (t) => s.kinds[t],
                       r: (t) => s.reserved[t], p: s.vehicles && ((t) => (t === "yes" ? s.problems : s.total - s.problems)) };
-      for (const key of ALL_KEYS) {
-        const n = total[key[0]]?.(key.slice(2));
-        legendItems[key].querySelector(".count").innerHTML = n === undefined ? "" : ` · <b>${NUM.format(n)}</b> in Italia`;
-      }
+      for (const key of ALL_KEYS) national[key] = total[key[0]]?.(key.slice(2));
+      render();
       const { car, bicycle, motorcycle } = s.vehicles || {};
       document.getElementById("totals").innerHTML = car?.total ? `In Italia ci sono <b>${NUM.format(car.total)}</b> parcheggi per auto,
         <b>${PCT.format(car.with_capacity / car.total)}</b> con la capienza (<b>${NUM.format(car.capacity)}</b> posti in tutto),
@@ -654,6 +661,7 @@
     } catch (err) { /* i totali sono facoltativi */ }
   }
 
+  update();
   loadStatus();
   loadStats();
   setInterval(() => { loadStatus(); loadStats(); }, 5 * 60 * 1000);
