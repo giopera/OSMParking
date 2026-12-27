@@ -149,6 +149,8 @@ serving the last complete data.
 published by the `web panel` workflow: in the repository settings, Pages →
 Source must be **GitHub Actions**.
 
+The address keeps the open parking (`?r=w123`), so a link opens the same details.
+
 Set the API URL and the MapTiler key in `web/config.js` (when MapTiler refuses
 the key, the official OSM vector tiles are used). To test locally:
 

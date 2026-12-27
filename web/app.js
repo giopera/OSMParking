@@ -502,7 +502,7 @@
   };
   const isCapacity = (k) => k === "capacity" || k.startsWith("capacity:");
   const capacityValue = (v) => (/^\d+$/.test(v) ? NUM.format(+v) : { yes: "Sì", no: "No" }[v] || esc(v));
-  const badge = ({ color, name, desc }) => `<span title="${esc(desc)}">${UI.badge(name, color)}</span>`;
+  const badge = ({ color, name, desc }) => UI.badge(name, color, desc);
 
   // Le informazioni più utili, in italiano; tutte le altre sono nella tabella dei tag.
   const TYPE_NAME = {
