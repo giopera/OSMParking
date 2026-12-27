@@ -607,11 +607,11 @@
     const title = titleOf(vehicle, p.kind);
     const incomplete = p.kind === "none" || p.kind === "partial";
     const facts = FACTS.filter(([k]) => tags[k]);
-    const type = OSM_TYPE[p.id[0]], num = p.id.slice(1);
+    const type = OSM_TYPE[p.id[0]], osmId = p.id.slice(1);
     const address = [tags["addr:street"], tags["addr:housenumber"]].filter(Boolean).join(", ");
     const capacity = Object.keys(tags).filter(isCapacity).sort((a, b) => a.localeCompare(b));
     const site = website(tags);
-    const idUrl = `https://www.openstreetmap.org/edit?editor=id&${type}=${num}#${new URLSearchParams(CHANGESET).toString().replace(/\+/g, "%20")}`;
+    const idUrl = `https://www.openstreetmap.org/edit?editor=id&${type}=${osmId}#${new URLSearchParams(CHANGESET).toString().replace(/\+/g, "%20")}`;
     popup.setHTML(`<div class="popup">
       <h2>${esc(tags.name || title)}</h2>
       ${tags.name && vehicle !== "car" ? `<div class="addr">${title}</div>` : ""}
@@ -625,12 +625,12 @@
         : space ? "" : '<div class="muted">Nessuna informazione sulla capienza.</div>'}
       ${facts.length ? `<table class="facts">${facts.map(([k, name, names]) =>
         `<tr><th title="${esc(k)}">${name}</th><td>${factValue(tags[k], names)}</td></tr>`).join("")}</table>` : ""}
-      <div class="links"><a href="${esc(p.url)}" target="_blank" rel="noopener">OSM ${type}/${num}</a>
+      <div class="links"><a href="${esc(p.url)}" target="_blank" rel="noopener">OSM ${type}/${osmId}</a>
         ${site ? `<a href="${esc(site)}" target="_blank" rel="noopener">Sito web</a>` : ""}</div>
       <div class="editors">
         <a class="ed${incomplete || flags.length ? " primary" : ""}" href="${esc(idUrl)}" target="_blank" rel="noopener">${
           incomplete ? "Aggiungi la capienza in iD" : "Modifica in iD"}</a>
-        <button type="button" class="ed" data-josm="${esc(JSON.stringify({ lat, lon, select: type + num }))}">Apri in JOSM</button></div>
+        <button type="button" class="ed" data-josm="${esc(JSON.stringify({ lat, lon, select: type + osmId }))}">Apri in JOSM</button></div>
       ${UI.tagsTable(tags)}
       <div class="muted small-note">Ultima modifica su OSM: ${fmtDate(p.edited_at)} (versione ${num(p.version)})</div>
     </div>`);
