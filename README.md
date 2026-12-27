@@ -4,7 +4,8 @@
 
 A map of the car, bicycle, motorcycle and scooter parkings of Italy in
 **OpenStreetMap**, with their capacity and their reserved spaces (disabled,
-parents, charging, women, men, emergency). It shows where the capacity is
+parents, charging, women, men, emergency), and of what belongs to them: single
+spaces, ticket machines, entrances, gates. It shows where the capacity is
 missing and what looks wrong, so that it can be fixed.
 
 Same design as its sisters [CSCS](https://github.com/giopera/pun-viewer)
@@ -34,7 +35,7 @@ updater tracks.
 
 | Vehicle | Tags |
 | --- | --- |
-| `car` | `amenity=parking`, and the single reserved spaces: `amenity=parking_space` with `parking_space=disabled`, `parent`, `charging`, `woman`, `man` or `emergency` |
+| `car` | `amenity=parking`, and the single spaces, `amenity=parking_space` |
 | `bicycle` | `amenity=bicycle_parking` |
 | `motorcycle` | `amenity=motorcycle_parking` |
 | `scooter` | `amenity=kick-scooter_parking`, `amenity=small_electric_vehicle_parking` |
@@ -46,7 +47,16 @@ updater tracks.
 | `capacity` | Parking with the total number of spaces, `capacity=*` |
 | `partial` | Parking with some `capacity:<type>=*` but no total |
 | `none` | Parking without any information about its spaces |
-| `space` | A single reserved space |
+| `space` | A single space, or a few equal ones: `amenity=parking_space` |
+| `payment` | A ticket machine, `vending=parking_tickets`; next to a parking also `amenity=payment_terminal`, `payment_centre` and `ticket_validator` |
+| `entrance` | `amenity=parking_entrance` |
+| `gate` | `barrier=lift_gate`, `swing_gate`, `sliding_gate`, `sliding_beam`, `toll_booth` or `height_restrictor`, next to a parking |
+| `charging` | `amenity=charging_station` next to a parking |
+| `untagged` | Looks like a parking or a space (`parking=*`, `parking_space=*`, `building=parking`) but has no `amenity=*` |
+
+"Next to" is within about 20 m. From zoom 15 the parkings and the spaces are drawn
+as coloured areas; a space has the colour of the type it is reserved for. The
+kinds from `payment` on are squares, and have no vehicle and no reserved spaces.
 
 **Reserved spaces** (ring of the symbol, middle ring of the clusters; a parking can have several)
 
@@ -61,10 +71,12 @@ updater tracks.
 | `other` | Any other `capacity:<type>`, for example `capacity:hgv` |
 
 `capacity:<type>=0` or `no` says that there are no such spaces: it is shown in
-the details, but the parking is not put in that type.
+the details, but the parking is not put in that type. The type of a single space
+comes from `parking_space`, or from access tags such as `disabled=designated`.
 
-**Problems** (orange dot, inner ring of the clusters). The legend only tells
-parkings with and without problems; the details say which ones:
+**Problems** (orange dot or outline, inner ring of the clusters). The legend only
+tells objects with and without problems, and those that are only a node; the
+details say which problems:
 
 | Flag | Found when |
 | --- | --- |
@@ -74,15 +86,42 @@ parkings with and without problems; the details say which ones:
 | `duplicate` | A node inside the area of another parking for the same vehicle and on the same level |
 | `disabled_spaces` | More single disabled spaces mapped inside than `capacity:disabled` |
 | `capacity_area` | Less than 7 m² or more than 100 m² for one space (car parkings at ground level or on a roof) |
-| `capacity_value` | `capacity` is not a positive number |
+| `capacity_value` | `capacity` is not a positive number, or a `capacity:<type>` is not a number, `yes` or `no` |
 | `capacity_types` | A `capacity:<type>` greater than `capacity` |
 | `fee_conflict` | `fee=no` with a `charge` or a `payment:*` |
 | `parking_value` | A value of `parking=*` that is not in the OSM wiki |
 | `generic_name` | `name` is only a description, such as "Parcheggio" |
+| `machine_alone` | A ticket machine without a parking, a space or a street with parking lanes (`parking:left`, `right`, `both`) within 50 m |
+| `space_alone` | A space that no parking contains (with 5 m of tolerance) |
+| `no_amenity` | `parking=*`, `parking_space=*` or `building=parking` without `amenity=*` or another main tag |
+| `machine_tag` | `vending=parking_tickets` without `amenity=vending_machine` |
+| `fee_missing` | A ticket machine at the parking, but `fee` is missing or `no` |
+| `spaces_capacity` | More single spaces mapped inside than `capacity` |
+| `space_area` | A car space of less than 5 m² or more than 40 m², divided by its `capacity` |
+| `space_capacity` | `capacity:<type>` on a single space, instead of `parking_space` |
+| `space_tag` | `parking_space=*` on a whole parking |
+| `open_way` | An area drawn as an open line |
+| `overlap` | More than half of the area is inside another parking for the same vehicle and on the same level |
+| `old_tags` | `disabled_spaces`, `parking:orientation` or `bicycle_parking=sheffield` |
+| `entrance_type` | An entrance without `parking=underground`, `multi-storey`, `rooftop` or a kind of garage |
 
-For these checks the feed also has the entrances, barriers, ticket machines and
-charging stations; they are not shown. When one of them changes, the parkings
-around it are checked again.
+One flag is a note, not a problem: `on_node`, a car or motorcycle parking (not
+underground) or a space mapped as a node.
+
+The rules come from the OSM wiki
+([parking](https://wiki.openstreetmap.org/wiki/Tag:amenity=parking),
+[parking_space](https://wiki.openstreetmap.org/wiki/Tag:amenity=parking_space),
+[parking_entrance](https://wiki.openstreetmap.org/wiki/Tag:amenity=parking_entrance)),
+from the validators of [Osmose](https://github.com/osm-fr/osmose-backend) (capacity
+values, open areas) and [JOSM](https://josm.openstreetmap.de) (a parking inside another, type of
+entrances, deprecated tags) and from the deprecated tags of
+[iD](https://github.com/openstreetmap/id-tagging-schema). `parking`, `access` and `fee`, which
+Osmose, JOSM and StreetComplete ask for, are missing on most parkings: the details suggest them
+without a flag. Osmose also looks for parkings without a road: that needs all the roads, too many
+for this feed.
+
+For these checks the feed also has the streets with parking lanes; they are not
+shown. When something changes, the objects around it are checked again.
 
 ## API
 
@@ -91,8 +130,8 @@ All endpoints are read-only and return JSON, with ETag caching and gzip.
 
 | Endpoint | Description |
 | --- | --- |
-| `GET /v1/parkings?bbox=minLon,minLat,maxLon,maxLat` | Parkings as GeoJSON, or clusters on a grid when there are more than `limit`. Filters: `vehicles`, `kinds`, `reserved` (comma-separated), `problems` (`yes` or `no`). |
-| `GET /v1/parkings/{id}` | One object (`n123`, `w123` or `r123`): all its tags, its shape, its problems, its last edit. |
+| `GET /v1/parkings?bbox=minLon,minLat,maxLon,maxLat` | Parkings as GeoJSON, or clusters on a grid when there are more than `limit`. Filters: `vehicles`, `kinds`, `reserved` (comma-separated), `problems` (`yes` or `no`). With `shapes=yes` also the polygons of the areas. |
+| `GET /v1/parkings/{id}` | One object (`n123`, `w123` or `r123`): all its tags, its shape, its problems, the number of spaces mapped inside, its last edit. |
 | `GET /v1/stats` | Number of objects per vehicle, kind, type of reserved space and problem, total capacity. |
 | `GET /v1/status` | State of the OSM feed, last refresh, errors. |
 | `GET /healthz` | 200 when the database answers. |
@@ -101,8 +140,8 @@ All endpoints are read-only and return JSON, with ETag caching and gzip.
 
 Requirements: Docker with the Compose plugin and a running
 [osm-updater](https://github.com/giopera/osm-updater) stack on the same host
-(it owns PostGIS and the Docker network `osm`). The feed has about 420,000
-objects: update osm-updater first, to a version that supports dense features.
+(it owns PostGIS and the Docker network `osm`). The feed has about 720,000
+objects, with the polygons of relations: osm-updater must be 0.4.0 or later.
 
 ```sh
 # 1. In the osm-updater directory: update it, then make a database login

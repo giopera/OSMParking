@@ -73,7 +73,7 @@ func (w *Worker) Step(ctx context.Context) error {
 	}
 	if (!reg.Current() || time.Since(reg.At) >= w.cfg.FeedRegisterInterval) &&
 		w.run(ctx, "osm_feed", func() error { return feed.Register(ctx, w.cfg) }) {
-		reg = feed.Registration{At: time.Now().UTC(), Filters: parking.Filters}
+		reg = feed.Registration{At: time.Now().UTC(), Filters: parking.Filters, Areas: true}
 		if err := db.SetState(ctx, w.pool, "feed.registered", reg); err != nil {
 			return err
 		}

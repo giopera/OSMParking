@@ -20,45 +20,104 @@ const (
 	barrierDistance  = 60
 	ticketDistance   = 200
 	chargingDistance = 100
+	machineDistance  = 50
 	// The largest of them in degrees, with a margin: a box that surely holds
 	// everything within that distance, up to 48° of latitude.
 	reachX, reachY = 0.0028, 0.0019
+	// "Touching" and "next to", in degrees: 4 to 5.5 m and 15 to 22 m in Italy.
+	// Precise enough there, and much faster than metres.
+	touching, nextTo = 0.00005, 0.0002
 	// Square metres for one space, access lanes included. A car alone covers
 	// about 8.
-	minSpaceArea, maxSpaceArea = 7, 100
+	minLotArea, maxLotArea = 7, 100
+	// Square metres of a single space for a car, usually 10 to 15.
+	minSpaceArea, maxSpaceArea = 5, 40
 	// Above this many changes, check everything again.
 	checkAll = 20000
 )
 
-// flagsSQL computes the flags of the parkings p listed in the table `dirty`.
-var flagsSQL = fmt.Sprintf(`
-	UPDATE parking p SET flags = n.flags FROM (
-		SELECT p.osm_type, p.osm_id, p.tag_flags
-			| CASE WHEN p.checks & %[1]d <> 0 AND NOT %[2]s THEN %[3]d ELSE 0 END
-			| CASE WHEN p.checks & %[4]d <> 0 AND NOT %[5]s AND NOT %[6]s THEN %[7]d ELSE 0 END
-			| CASE WHEN p.checks & %[8]d <> 0 AND NOT %[9]s THEN %[10]d ELSE 0 END
-			| CASE WHEN p.kind <> %[11]d AND ST_Dimension(p.shape) = 0 AND EXISTS (SELECT 1 FROM parking a
-				WHERE a.kind <> %[11]d AND a.vehicle = p.vehicle AND a.level = p.level
-				AND ST_Dimension(a.shape) = 2 AND ST_Intersects(a.shape, p.shape)) THEN %[12]d ELSE 0 END
-			| CASE WHEN p.kind <> %[11]d AND p.vehicle = %[13]d AND p.disabled IS NOT NULL AND ST_Dimension(p.shape) = 2 AND (
-				SELECT sum(COALESCE(s.capacity, 1)) FROM parking s
-				WHERE s.kind = %[11]d AND s.reserved & %[14]d <> 0 AND ST_Intersects(p.shape, s.geom)) > p.disabled THEN %[15]d ELSE 0 END
-			| CASE WHEN p.checks & %[16]d <> 0 AND p.capacity > 0 AND ST_Dimension(p.shape) = 2
-				AND ST_Area(p.shape::geography) / p.capacity NOT BETWEEN %[17]d AND %[18]d THEN %[19]d ELSE 0 END AS flags
-		FROM parking p JOIN dirty USING (osm_type, osm_id)
-	) n
-	WHERE p.osm_type = n.osm_type AND p.osm_id = n.osm_id AND p.flags <> n.flags`,
-	parking.CheckEntrance, near(parking.Entrance, entranceDistance), parking.NoEntrance,
-	parking.CheckPayment, near(parking.Barrier, barrierDistance), near(parking.TicketMachine, ticketDistance), parking.NoPayment,
-	parking.CheckCharging, near(parking.ChargingStation, chargingDistance), parking.NoChargingStation,
-	parking.KindSpace, parking.Duplicate, parking.Car, parking.Disabled, parking.DisabledSpaces,
-	parking.CheckArea, minSpaceArea, maxSpaceArea, parking.CapacityArea)
+// In the conditions below, p is the object to check. Parkings are the kinds
+// before KindSpace.
+var (
+	isLot  = fmt.Sprintf("p.kind < %d", parking.KindSpace)
+	isArea = "ST_Dimension(p.shape) = 2"
+
+	rules = []struct {
+		flag parking.Flag
+		when string
+	}{
+		{parking.NoEntrance, asks(parking.CheckEntrance) + " AND NOT " + near(parking.Entrance, entranceDistance)},
+		{parking.NoPayment, asks(parking.CheckPayment) + " AND NOT " + near(parking.Barrier, barrierDistance) +
+			" AND NOT " + near(parking.TicketMachine, ticketDistance)},
+		{parking.NoChargingStation, asks(parking.CheckCharging) + " AND NOT " + near(parking.ChargingStation, chargingDistance)},
+		{parking.Duplicate, isLot + " AND ST_Dimension(p.shape) = 0 AND " + anyLot(`a.vehicle = p.vehicle AND a.level = p.level
+			AND ST_Dimension(a.shape) = 2 AND ST_Intersects(a.shape, p.shape)`)},
+		{parking.DisabledSpaces, fmt.Sprintf("%s AND p.vehicle = %d AND p.disabled IS NOT NULL AND %s AND %s > p.disabled",
+			isLot, parking.Car, isArea, spacesInside(parking.Disabled))},
+		{parking.CapacityArea, fmt.Sprintf("%s AND p.capacity > 0 AND %s AND ST_Area(p.shape::geography) / p.capacity NOT BETWEEN %d AND %d",
+			asks(parking.CheckArea), isArea, minLotArea, maxLotArea)},
+		{parking.MachineAlone, fmt.Sprintf(`%s AND NOT %s AND NOT EXISTS (SELECT 1 FROM parking a
+			WHERE a.kind <= %d AND a.vehicle IN (%d, %d) AND %s)`, asks(parking.CheckMachine), near(parking.StreetParking, machineDistance),
+			parking.KindSpace, parking.Car, parking.Motorcycle, within("a", machineDistance))},
+		{parking.SpaceAlone, fmt.Sprintf("p.kind = %d AND NOT %s", parking.KindSpace,
+			anyLot(fmt.Sprintf("ST_DWithin(a.shape, p.shape, %g)", touching)))},
+		{parking.FeeMissing, fmt.Sprintf(`%s AND %s AND EXISTS (SELECT 1 FROM facility f WHERE f.kind & %d <> 0 AND ST_DWithin(f.shape, p.shape, %g))`,
+			asks(parking.CheckFee), isArea, parking.TicketMachine, touching)},
+		{parking.SpacesCapacity, fmt.Sprintf("%s AND p.vehicle = %d AND p.level = %d AND p.capacity > 0 AND %s AND %s > p.capacity",
+			isLot, parking.Car, parking.Ground, isArea, spacesInside(0))},
+		{parking.SpaceArea, fmt.Sprintf("%s AND %s AND ST_Area(p.shape::geography) / GREATEST(p.capacity, 1) NOT BETWEEN %d AND %d",
+			asks(parking.CheckSpaceArea), isArea, minSpaceArea, maxSpaceArea)},
+		{parking.OpenWay, asks(parking.CheckClosed) + " AND ST_Dimension(p.shape) = 1"},
+		// The smaller of the two is flagged. ST_Intersection fails on invalid polygons.
+		{parking.Overlap, isLot + " AND " + isArea + " AND ST_IsValid(p.shape) AND " + anyLot(`a.vehicle = p.vehicle AND a.level = p.level
+			AND ST_Dimension(a.shape) = 2 AND ST_Intersects(a.shape, p.shape)
+			AND (ST_Area(a.shape), a.osm_type, a.osm_id) > (ST_Area(p.shape), p.osm_type, p.osm_id)
+			AND CASE WHEN ST_IsValid(a.shape) THEN ST_Area(ST_Intersection(a.shape, p.shape)) > ST_Area(p.shape) / 2 ELSE false END`)},
+		{parking.OnNode, asks(parking.CheckNode) + " AND p.osm_type = 'n'"},
+	}
+)
+
+func asks(c parking.Check) string { return fmt.Sprintf("p.checks & %d <> 0", c) }
+
+// within reports whether p is at most so many metres from the row alias.
+func within(alias string, metres int) string {
+	return fmt.Sprintf("%[1]s.shape && ST_Expand(p.shape, %[2]g, %[3]g) AND ST_DWithin(%[1]s.shape::geography, p.shape::geography, %[4]d)",
+		alias, reachX, reachY, metres)
+}
 
 func near(kind parking.Facility, metres int) string {
-	return fmt.Sprintf(`EXISTS (SELECT 1 FROM facility f WHERE f.kind & %d <> 0
-		AND f.shape && ST_Expand(p.shape, %g, %g) AND ST_DWithin(f.shape::geography, p.shape::geography, %d))`,
-		kind, reachX, reachY, metres)
+	return fmt.Sprintf("EXISTS (SELECT 1 FROM facility f WHERE f.kind & %d <> 0 AND %s)", kind, within("f", metres))
 }
+
+func anyLot(condition string) string {
+	return fmt.Sprintf("EXISTS (SELECT 1 FROM parking a WHERE a.kind < %d AND %s)", parking.KindSpace, condition)
+}
+
+// spacesInside counts the single spaces mapped in p, all or of one type.
+func spacesInside(t parking.Reserved) string {
+	return fmt.Sprintf(`(SELECT sum(COALESCE(s.capacity, 1)) FROM parking s
+		WHERE s.kind = %d AND (%[2]d = 0 OR s.reserved & %[2]d <> 0) AND ST_Intersects(p.shape, s.geom))`, parking.KindSpace, t)
+}
+
+// flagsSQL computes the flags of the objects listed in the table `dirty`, and
+// whether they are on the map.
+var flagsSQL = func() string {
+	flags := "p.tag_flags"
+	for _, r := range rules {
+		flags += fmt.Sprintf("\n\t\t\t| CASE WHEN %s THEN %d ELSE 0 END", r.when, r.flag)
+	}
+	return fmt.Sprintf(`
+	UPDATE parking p SET flags = n.flags, shown = n.shown FROM (
+		SELECT p.osm_type, p.osm_id, %s AS flags,
+			CASE p.show
+				WHEN %d THEN EXISTS (SELECT 1 FROM parking a WHERE a.kind <= %d AND ST_DWithin(a.shape, p.shape, %g))
+				WHEN %d THEN NOT %s
+				ELSE true END AS shown
+		FROM parking p JOIN dirty USING (osm_type, osm_id)
+	) n
+	WHERE p.osm_type = n.osm_type AND p.osm_id = n.osm_id AND (p.flags, p.shown) <> (n.flags, n.shown)`,
+		flags, parking.NearParking, parking.KindSpace, nextTo, parking.WithoutParking, anyLot("ST_Intersects(a.shape, p.shape)"))
+}()
 
 // Sync brings the tables `parking` and `facility` in line with the feed: only
 // the rows that changed are read and written, in one transaction, and only the
@@ -103,7 +162,7 @@ func sync(ctx context.Context, cfg *config.Config, tx pgx.Tx) (bool, error) {
 	if _, err := tx.Exec(ctx, `
 		CREATE TEMP TABLE read (osm_type char(1), osm_id bigint) ON COMMIT DROP;
 		CREATE TEMP TABLE put (osm_type char(1), osm_id bigint, vehicle smallint, kind smallint, reserved smallint, capacity integer,
-			disabled integer, level smallint, checks smallint, tag_flags integer) ON COMMIT DROP;
+			disabled integer, level smallint, show smallint, checks smallint, tag_flags integer) ON COMMIT DROP;
 		CREATE TEMP TABLE put_facility (osm_type char(1), osm_id bigint, kind smallint) ON COMMIT DROP;
 		CREATE TEMP TABLE area (geom geometry) ON COMMIT DROP;
 		CREATE TEMP TABLE dirty (osm_type char(1), osm_id bigint, PRIMARY KEY (osm_type, osm_id)) ON COMMIT DROP`); err != nil {
@@ -115,7 +174,7 @@ func sync(ctx context.Context, cfg *config.Config, tx pgx.Tx) (bool, error) {
 		rows [][]any
 	}{
 		{"read", []string{"osm_type", "osm_id"}, read},
-		{"put", []string{"osm_type", "osm_id", "vehicle", "kind", "reserved", "capacity", "disabled", "level", "checks", "tag_flags"}, put},
+		{"put", []string{"osm_type", "osm_id", "vehicle", "kind", "reserved", "capacity", "disabled", "level", "show", "checks", "tag_flags"}, put},
 		{"put_facility", []string{"osm_type", "osm_id", "kind"}, facilities},
 	} {
 		if _, err := tx.CopyFrom(ctx, pgx.Identifier{t.name}, t.cols, pgx.CopyFromRows(t.rows)); err != nil {
@@ -150,12 +209,12 @@ func sync(ctx context.Context, cfg *config.Config, tx pgx.Tx) (bool, error) {
 	}
 	// In.
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO parking (osm_type, osm_id, geom, shape, vehicle, kind, reserved, capacity, disabled, level, checks, tag_flags, feed_at)
-		SELECT osm_type, osm_id, f.point, f.geom, n.vehicle, n.kind, n.reserved, n.capacity, n.disabled, n.level, n.checks, n.tag_flags, f.updated_at
+		INSERT INTO parking (osm_type, osm_id, geom, shape, vehicle, kind, reserved, capacity, disabled, level, show, checks, tag_flags, feed_at)
+		SELECT osm_type, osm_id, f.point, COALESCE(f.area, f.geom), n.vehicle, n.kind, n.reserved, n.capacity, n.disabled, n.level, n.show, n.checks, n.tag_flags, f.updated_at
 		FROM put n JOIN `+view+` f USING (osm_type, osm_id)
 		ON CONFLICT (osm_type, osm_id) DO UPDATE SET geom = EXCLUDED.geom, shape = EXCLUDED.shape, vehicle = EXCLUDED.vehicle,
 			kind = EXCLUDED.kind, reserved = EXCLUDED.reserved, capacity = EXCLUDED.capacity, disabled = EXCLUDED.disabled,
-			level = EXCLUDED.level, checks = EXCLUDED.checks, tag_flags = EXCLUDED.tag_flags, feed_at = EXCLUDED.feed_at`); err != nil {
+			level = EXCLUDED.level, show = EXCLUDED.show, checks = EXCLUDED.checks, tag_flags = EXCLUDED.tag_flags, feed_at = EXCLUDED.feed_at`); err != nil {
 		return false, err
 	}
 	if _, err := tx.Exec(ctx, `
@@ -190,7 +249,7 @@ func sync(ctx context.Context, cfg *config.Config, tx pgx.Tx) (bool, error) {
 		data.Generation++
 		data.BuiltAt = time.Now().UTC().Truncate(time.Second)
 	}
-	if err := tx.QueryRow(ctx, "SELECT count(*) FROM parking").Scan(&data.Objects); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT count(*) FROM parking WHERE shown").Scan(&data.Objects); err != nil {
 		return false, err
 	}
 	data.DataVersion, data.OSMTimestamp, data.Model = st.DataVersion, st.Timestamp, parking.ModelVersion
@@ -228,9 +287,14 @@ func readChanges(ctx context.Context, tx pgx.Tx, view string, all bool) (put, fa
 		read = append(read, []any{typ, id})
 		if i, ok := parking.Classify(tags); ok {
 			put = append(put, []any{typ, id, int16(i.Vehicle), int16(i.Kind), int16(i.Reserved), i.Capacity, i.Disabled,
-				int16(i.Level), int16(i.Checks), int32(i.Flags)})
-		} else if f := parking.FacilityOf(tags); f != 0 {
-			facilities = append(facilities, []any{typ, id, int16(f)})
+				int16(i.Level), int16(i.Show), int16(i.Checks), int32(i.Flags)})
+			if f := parking.FacilityOf(tags); f != 0 {
+				facilities = append(facilities, []any{typ, id, int16(f)})
+			}
+		} else {
+			// Kept also when it means nothing (a street without parking), so that
+			// it is not read again every time.
+			facilities = append(facilities, []any{typ, id, int16(parking.FacilityOf(tags))})
 		}
 	}
 	return put, facilities, read, rows.Err()

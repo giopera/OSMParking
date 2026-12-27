@@ -4,6 +4,7 @@
 .lg-item .glyph { display: grid; place-items: center; width: 20px; height: 20px; margin: 0 -3px; flex: none; border-radius: 50%; background: #475569; color: #fff;
   transition: opacity .15s, transform .15s; }
 .lg-item .glyph .icon { width: 13px; height: 13px; stroke-width: 2.2; }
+.lg-item .glyph.square { border-radius: 5px; }
 .lg-item .swatch.ring { border: 3px solid; }
 .lg-item .swatch.ring.none { border-style: dashed; border-width: 2px; }
 .lg-item .swatch.problem { width: 10px; height: 10px; margin: 0 2px; }
@@ -17,6 +18,9 @@
 .popup .problems ul { margin: 4px 0 0; padding-left: 16px; }
 .popup .problems li + li { margin-top: 4px; }
 .popup .problems li::marker { color: #ea580c; }
+.popup .problems.notes { background: #fdf6e7; color: #6b4b12; }
+.popup .problems.notes li::marker { color: #d9923b; }
 
 /* ---------- tema scuro */
 [data-theme="dark"] .popup .problems { background: #3a2115; color: #fdc9a5; }
+[data-theme="dark"] .popup .problems.notes { background: #33291a; color: #f1d8a8; }

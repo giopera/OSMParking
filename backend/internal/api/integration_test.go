@@ -30,7 +30,7 @@ const fakeUpdater = `
 	CREATE TABLE osmu.state (key text PRIMARY KEY, value jsonb);
 	INSERT INTO osmu.state VALUES ('replication', '{"timestamp": "2026-12-22T08:00:00+00:00", "sequence": 7, "source": "region"}');
 	CREATE TABLE osm_feeds.parking_osm (osm_type char(1), osm_id bigint, version int, timestamp timestamptz, tags jsonb,
-		geom geometry, point geometry, updated_at timestamptz DEFAULT clock_timestamp(), PRIMARY KEY (osm_type, osm_id));
+		geom geometry, point geometry, area geometry, updated_at timestamptz DEFAULT clock_timestamp(), PRIMARY KEY (osm_type, osm_id));
 	INSERT INTO osm_feeds.parking_osm (osm_type, osm_id, version, timestamp, tags, geom, point)
 	SELECT t, id, 1, '2026-01-01', tags::jsonb, g, ST_Centroid(g) FROM (VALUES
 		('w', 1, '{"amenity": "parking", "capacity": "120", "capacity:disabled": "4", "name": "P1"}',
@@ -38,7 +38,7 @@ const fakeUpdater = `
 		('n', 1, '{"amenity": "parking"}', ST_SetSRID(ST_MakePoint(9.01, 45.01), 4326)),
 		('n', 2, '{"amenity": "parking_space", "parking_space": "disabled"}', ST_SetSRID(ST_MakePoint(9.02, 45.02), 4326)),
 		('n', 3, '{"amenity": "parking", "capacity:women": "2"}', ST_SetSRID(ST_MakePoint(12.5, 41.9), 4326)),
-		('n', 4, '{"parking_space": "disabled"}', ST_SetSRID(ST_MakePoint(9.03, 45.03), 4326))
+		('n', 4, '{"barrier": "lift_gate"}', ST_SetSRID(ST_MakePoint(9.03, 45.03), 4326))
 	) v(t, id, tags, g);`
 
 func get(t *testing.T, h http.Handler, path string, header ...string) (*httptest.ResponseRecorder, map[string]any) {
@@ -157,7 +157,7 @@ func TestFeedToAPI(t *testing.T) {
 		t.Fatalf("clusters %v", fc)
 	}
 	p := fs[0].(map[string]any)["properties"].(map[string]any)
-	want := map[string]any{"capacity|disabled|car|": 1.0, "none||car|": 1.0, "space|disabled|car|": 1.0}
+	want := map[string]any{"capacity|disabled|car|": 1.0, "none||car|notes": 1.0, "space|disabled|car|problems": 1.0}
 	if p["count"] != 3.0 || !reflect.DeepEqual(p["counts"], want) {
 		t.Fatalf("cluster %v", p)
 	}
@@ -181,7 +181,7 @@ func TestFeedToAPI(t *testing.T) {
 		t.Fatalf("details %v", p)
 	}
 	for path, code := range map[string]int{
-		"/v1/parkings/n99": 404, "/v1/parkings/n4": 404, "/v1/parkings/x1": 400, "/v1/parkings": 400,
+		"/v1/parkings/n99": 404, "/v1/parkings/n4": 200, "/v1/parkings/x1": 400, "/v1/parkings": 400,
 		"/v1/parkings?bbox=1,2,3": 400, "/v1/parkings?bbox=9,45,8,46": 400, "/v1/parkings?bbox=NaN,1,2,3": 400,
 		"/v1/parkings?bbox=6,35,19,48&kinds=x": 400, "/v1/parkings?bbox=6,35,19,48&vehicles=x": 400, "/v1/parkings?bbox=6,35,19,48&problems=x": 400, "/v1/parkings?bbox=6,35,19,48&limit=0": 400,
 		"/healthz": 200, "/nothing": 404, "/openapi.json": 200,
@@ -194,7 +194,7 @@ func TestFeedToAPI(t *testing.T) {
 	// Changes: one edited, one removed, one that is no longer a parking.
 	exec(`UPDATE osm_feeds.parking_osm SET tags = tags || '{"capacity": "9"}', updated_at = clock_timestamp() WHERE osm_type = 'n' AND osm_id = 1;
 		DELETE FROM osm_feeds.parking_osm WHERE osm_id = 3;
-		UPDATE osm_feeds.parking_osm SET tags = '{"parking_space": "disabled"}', updated_at = clock_timestamp() WHERE osm_id = 2;
+		UPDATE osm_feeds.parking_osm SET tags = '{"parking_space": "disabled", "highway": "service"}', updated_at = clock_timestamp() WHERE osm_id = 2;
 		UPDATE osmu.subscription SET data_version = 3`)
 	if d := step(w); d.Generation != 2 || d.Objects != 2 {
 		t.Fatalf("%+v", d)
@@ -237,20 +237,51 @@ func TestFeedToAPI(t *testing.T) {
 	}{
 		{"alone", "SELECT" + add(50, `{"amenity": "parking", "parking": "underground", "fee": "yes", "capacity": "100"}`, area) +
 			add(51, `{"amenity": "bicycle_parking"}`, "POINT(9.5005 45.5005)"), map[string]string{"w50": "no_entrance no_payment", "n51": ""}},
-		{"entrance and gate", "SELECT" + add(52, `{"amenity": "parking_entrance"}`, "POINT(9.5015 45.5)") +
-			add(53, `{"barrier": "lift_gate"}`, "POINT(9.5005 45.4996)"), map[string]string{"w50": "", "n51": ""}},
-		{"gate too far", "UPDATE osm_feeds.parking_osm SET geom = ST_SetSRID(ST_MakePoint(9.5005, 45.498), 4326), updated_at = clock_timestamp() WHERE osm_id = 53",
-			map[string]string{"w50": "no_payment", "n51": ""}},
-		{"ticket machine there", `UPDATE osm_feeds.parking_osm SET tags = '{"vending": "parking_tickets"}', geom = ST_SetSRID(ST_MakePoint(9.5005, 45.4985), 4326), updated_at = clock_timestamp() WHERE osm_id = 53`,
-			map[string]string{"w50": "", "n51": ""}},
-		{"entrance removed", "DELETE FROM osm_feeds.parking_osm WHERE osm_id = 52", map[string]string{"w50": "no_entrance", "n51": ""}},
+		{"entrance and gate", "SELECT" + add(52, `{"amenity": "parking_entrance", "parking": "underground"}`, "POINT(9.5015 45.5)") +
+			add(53, `{"barrier": "lift_gate"}`, "POINT(9.5005 45.4999)"), map[string]string{"w50": "", "n51": "", "n52": "", "n53": ""}},
+		{"gate too far, not shown", "UPDATE osm_feeds.parking_osm SET geom = ST_SetSRID(ST_MakePoint(9.5005, 45.498), 4326), updated_at = clock_timestamp() WHERE osm_id = 53",
+			map[string]string{"w50": "no_payment", "n51": "", "n52": ""}},
+		{"ticket machine there, but alone", `UPDATE osm_feeds.parking_osm SET tags = '{"vending": "parking_tickets"}', geom = ST_SetSRID(ST_MakePoint(9.5005, 45.4985), 4326), updated_at = clock_timestamp() WHERE osm_id = 53`,
+			map[string]string{"w50": "", "n51": "", "n52": "", "n53": "machine_alone machine_tag"}},
+		{"a street with parking lanes", `UPDATE osm_feeds.parking_osm SET tags = '{"amenity": "vending_machine", "vending": "parking_tickets"}', updated_at = clock_timestamp() WHERE osm_id = 53` +
+			add(56, `{"highway": "residential", "parking:left": "lane"}`, "LINESTRING(9.5 45.4983, 9.501 45.4983)"),
+			map[string]string{"w50": "", "n51": "", "n52": "", "n53": ""}},
+		{"entrance removed", "DELETE FROM osm_feeds.parking_osm WHERE osm_id = 52", map[string]string{"w50": "no_entrance", "n51": "", "n53": ""}},
 		{"surface, too small, with a node inside", `UPDATE osm_feeds.parking_osm SET tags = '{"amenity": "parking", "capacity": "9000", "capacity:disabled": "1"}', updated_at = clock_timestamp() WHERE osm_id = 50` +
 			add(54, `{"amenity": "parking"}`, "POINT(9.5005 45.5005)") + add(55, `{"amenity": "parking_space", "parking_space": "disabled", "capacity": "2"}`, "POINT(9.5002 45.5005)"),
-			map[string]string{"w50": "disabled_spaces capacity_area", "n51": "", "n54": "duplicate", "n55": ""}},
-		{"area removed", "DELETE FROM osm_feeds.parking_osm WHERE osm_id = 50", map[string]string{"n51": "", "n54": "", "n55": ""}},
+			map[string]string{"w50": "disabled_spaces capacity_area", "n51": "", "n53": "", "n54": "duplicate", "n55": ""}},
+		{"ticket machine at a free parking, more spaces than the capacity", `UPDATE osm_feeds.parking_osm SET tags = '{"amenity": "parking", "fee": "no", "capacity": "1"}', updated_at = clock_timestamp() WHERE osm_id = 50;
+			UPDATE osm_feeds.parking_osm SET geom = ST_SetSRID(ST_MakePoint(9.5005, 45.49998), 4326), updated_at = clock_timestamp() WHERE osm_id = 53`,
+			map[string]string{"w50": "capacity_area fee_missing spaces_capacity", "n51": "", "n53": "", "n54": "duplicate", "n55": ""}},
+		{"a smaller parking drawn over it, a space drawn too large, an open line", "SELECT" +
+			add(57, `{"amenity": "parking"}`, "POLYGON((9.5006 45.5, 9.501 45.5, 9.501 45.501, 9.5006 45.501, 9.5006 45.5))") +
+			add(58, `{"amenity": "parking_space"}`, "POLYGON((9.5001 45.5001, 9.5003 45.5001, 9.5003 45.5003, 9.5001 45.5003, 9.5001 45.5001))") +
+			add(59, `{"amenity": "parking"}`, "LINESTRING(9.501 45.5, 9.502 45.5)"),
+			map[string]string{"w50": "capacity_area fee_missing spaces_capacity", "n51": "", "n53": "", "n54": "duplicate", "n55": "",
+				"w57": "overlap", "w58": "space_area", "w59": "open_way"}},
+		{"areas removed", "DELETE FROM osm_feeds.parking_osm WHERE osm_id IN (50, 57, 58, 59)",
+			map[string]string{"n51": "", "n53": "machine_alone", "n54": "", "n55": "space_alone"}},
+		{"a relation with its polygon", "SELECT" + add(60, `{"amenity": "parking"}`, "POINT(9.5005 45.5005)") + `;
+			UPDATE osm_feeds.parking_osm SET osm_type = 'r', area = ST_Multi(ST_GeomFromText('` + area + `', 4326)) WHERE osm_id = 60`,
+			map[string]string{"n51": "", "n53": "", "n54": "duplicate", "n55": "", "r60": "fee_missing"}},
 	} {
 		if got := flags(c.sql); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+	_, one = get(t, h, "/v1/parkings/r60")
+	p = one["properties"].(map[string]any)
+	if p["spaces_inside"] != 2.0 || p["shape"].(map[string]any)["type"] != "MultiPolygon" {
+		t.Errorf("details of a relation %v", p)
+	}
+	_, fc = get(t, h, "/v1/parkings?bbox=9.4,45.4,9.6,45.6&shapes=yes")
+	for _, f := range fc["features"].([]any) {
+		p := f.(map[string]any)["properties"].(map[string]any)
+		if _, has := p["shape"]; has != (p["id"] == "r60") {
+			t.Errorf("shape of %v: %v", p["id"], has)
+		}
+		if _, has := p["notes"]; has != (p["id"] == "n54" || p["id"] == "n55") {
+			t.Errorf("notes of %v: %v", p["id"], p["notes"])
 		}
 	}
 	if got := ids("&vehicles=bicycle"); !reflect.DeepEqual(got, map[string]bool{"n51": true}) {
@@ -258,7 +289,7 @@ func TestFeedToAPI(t *testing.T) {
 	}
 
 	// A version with other filters waits for the updater to know them.
-	exec(`UPDATE kv_state SET value = '{"at": "2026-12-22T08:00:00Z", "filters": ["nwr/amenity=parking"]}' WHERE key = 'feed.registered';
+	exec(`UPDATE kv_state SET value = '{"at": "2026-12-22T08:00:00Z", "filters": ["nwr/amenity=parking"], "areas": true}' WHERE key = 'feed.registered';
 		UPDATE osm_feeds.parking_osm SET updated_at = clock_timestamp() WHERE osm_id = 54; UPDATE osmu.subscription SET data_version = 99`)
 	before := state(t, ctx, pool)
 	if changed, err := feed.Sync(ctx, cfg, pool); err != nil || changed {

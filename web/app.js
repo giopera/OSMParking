@@ -1,5 +1,5 @@
-/* Parcheggi per auto, biciclette e moto di OpenStreetMap in Italia: capienza, posti
-   riservati e possibili problemi di mappatura.
+/* Parcheggi per auto, biciclette e moto di OpenStreetMap in Italia: capienza, singoli
+   posti, parcometri, ingressi e possibili problemi di mappatura.
    Plain JS + MapLibre, nessun passaggio di build. */
 (function () {
   "use strict";
@@ -14,7 +14,7 @@
   // più categorie di posti riservati e zero o più problemi.
   // [chiave, disegno, etichetta, descrizione]
   const VEHICLES = [
-    ["car", '<path d="M8.5 20V4.5h5a4.4 4.4 0 0 1 0 8.8h-5" stroke-width="3"/>', "Auto", "Parcheggi per auto e singoli posti riservati (amenity=parking, parking_space)"],
+    ["car", '<path d="M8.5 20V4.5h5a4.4 4.4 0 0 1 0 8.8h-5" stroke-width="3"/>', "Auto", "Parcheggi per auto e singoli posti (amenity=parking, parking_space)"],
     ["bicycle", '<circle cx="5.5" cy="16.5" r="3.8"/><circle cx="18.5" cy="16.5" r="3.8"/><path d="M5.5 16.5 9 9h6.5l3 7.5M9 9l3.5 7.5L15.5 9M7.5 8h3M15.5 9l-.8-3h2.6"/>', "Biciclette", "Rastrelliere e depositi per biciclette (amenity=bicycle_parking)"],
     ["motorcycle", '<circle cx="5" cy="16.5" r="3.5"/><circle cx="19" cy="16.5" r="3.5"/><path d="M5 16.5 8.5 12H15l4 4.5L15.5 7H13M8.5 12 6 9.5h4.5l2 2.5M8.5 16.5h5L15 12"/>', "Moto", "Parcheggi per moto e scooter (amenity=motorcycle_parking)"],
     ["scooter", '<circle cx="5.5" cy="18" r="2.2"/><circle cx="18.5" cy="18" r="2.2"/><path d="M7.7 18h6.5a4 4 0 0 1 2.6-3.8L14.5 4.5H11"/>', "Monopattini", "Aree per monopattini e piccoli veicoli elettrici"],
@@ -24,7 +24,16 @@
     ["capacity", "#2563eb", "Capienza Indicata", "Parcheggi con il numero totale di posti (capacity). Il simbolo è più grande se i posti sono di più"],
     ["partial", "#475569", "Capienza Parziale", "Parcheggi con capacity:* solo per alcune categorie, senza il totale"],
     ["none", "#a3aebd", "Senza Capienza", "Parcheggi senza alcuna informazione sui posti"],
-    ["space", "#7c3aed", "Posto Singolo", "Un singolo posto riservato disegnato su OSM (amenity=parking_space)"],
+    ["space", "#7c3aed", "Posti Singoli", "Singoli posti disegnati su OSM (amenity=parking_space). Da vicino sono aree colorate: viola, o del colore della categoria a cui sono riservati"],
+  ];
+  // Ciò che serve a un parcheggio, in un quadrato: [chiave, disegno, etichetta, descrizione, nome di uno solo]
+  const EQUIPMENT_COLOR = "#0f766e";
+  const EQUIPMENT = [
+    ["payment", '<path d="M8 3.500h8A1.500 1.500 0 0 1 17.500 5v8a1.500 1.500 0 0 1-1.500 1.500H8A1.500 1.500 0 0 1 6.500 13V5A1.500 1.500 0 0 1 8 3.500zM12 14.500V21M9 21h6M9.500 7.200h5M9.500 10.600h5"/>', "Parcometri e Casse", "Parcometri (vending=parking_tickets), e casse e validatrici accanto a un parcheggio", "Parcometro"],
+    ["entrance", '<path d="M3.500 20V10L12 4l8.500 6v10M12 10v8M8.800 14.800 12 18l3.200-3.200"/>', "Ingressi", "Ingressi di parcheggi interrati e multipiano (amenity=parking_entrance)", "Ingresso di un parcheggio"],
+    ["gate", '<path d="M6 21V8M3 21h6M6 12.500 21.500 7M3.500 8h5"/>', "Sbarre e Limitatori", "Sbarre, caselli e limitatori di altezza accanto a un parcheggio", "Sbarra"],
+    ["charging", '<path d="M13 3 6 13.500h5L10.500 21 18 10.500h-5.500z"/>', "Colonnine di Ricarica", "Stazioni di ricarica accanto a un parcheggio (amenity=charging_station)", "Colonnina di ricarica"],
+    ["untagged", '<path d="M8.500 8.500a3.500 3.500 0 1 1 5 3.200c-1.200.6-1.500 1.300-1.500 2.800M12 18.500v.1"/>', "Senza Tag Principale", "Sembrano parcheggi o posti (parking=*, parking_space=*, building=parking), ma manca amenity", "Parcheggio senza tag principale"],
   ];
   const RESERVED = [
     ["disabled", "#facc15", "Disabili", "Posti per persone con disabilità"],
@@ -37,9 +46,11 @@
   ];
   const NO_RESERVED = ["no_reserved", "#cbd5e1", "Nessuno Indicato", "Nessun posto riservato indicato su OSM"];
   const PROBLEM_COLOR = "#ea580c";
+  const NOTE_COLOR = "#fdba74";
   const PROBLEMS = [
     ["no", "#94a3b8", "Senza Problemi", "Nessun problema trovato dai controlli automatici"],
-    ["yes", PROBLEM_COLOR, "Con Problemi", "Qualcosa da controllare su OSM: i dettagli del parcheggio dicono che cosa"],
+    ["yes", PROBLEM_COLOR, "Con Problemi", "Qualcosa da controllare su OSM: i dettagli dicono che cosa"],
+    ["note", NOTE_COLOR, "Solo un Nodo", "Nessun problema, ma il parcheggio o il posto è un punto: disegnarne l'area è più preciso. I parcheggi interrati e le rastrelliere non contano"],
   ];
   // I problemi trovati dall'API: [titolo, spiegazione].
   const FLAGS = {
@@ -49,14 +60,31 @@
     duplicate: ["Possibile doppione", "Questo punto è dentro l'area di un altro parcheggio dello stesso tipo: su OSM basta un solo oggetto."],
     disabled_spaces: ["Posti disabili non coerenti", "I singoli posti disabili disegnati qui dentro sono più di quelli in capacity:disabled."],
     capacity_area: ["Capienza improbabile", "La capienza non è adatta all'area: meno di 7 m² o più di 100 m² per ogni posto."],
-    capacity_value: ["Capienza non valida", "capacity deve essere un numero intero maggiore di zero."],
+    capacity_value: ["Capienza non valida", "capacity deve essere un numero intero maggiore di zero, e capacity:* un numero, yes o no."],
     capacity_types: ["Capienze non coerenti", "Una capacity:* è maggiore della capienza totale: capacity deve comprendere tutti i posti."],
     fee_conflict: ["Tariffa non coerente", "fee=no, ma ci sono un prezzo (charge) o dei metodi di pagamento (payment:*)."],
     parking_value: ["Tipo di parcheggio sconosciuto", "Il valore di parking=* non è tra quelli del wiki di OSM."],
     generic_name: ["Nome generico", "name deve contenere un nome proprio, non una descrizione come «Parcheggio»."],
+    machine_alone: ["Parcometro senza parcheggio", "Entro 50 m non ci sono parcheggi, posti o strade con la sosta indicata (parking:left, parking:right o parking:both). Forse il parcheggio non è ancora su OSM."],
+    space_alone: ["Posto fuori da un parcheggio", "I singoli posti vanno disegnati dentro un'area amenity=parking, che qui manca. Lungo una strada serve amenity=parking con parking=street_side."],
+    no_amenity: ["Tag principale mancante", "Ha parking, parking_space o building=parking ma non amenity: di solito manca amenity=parking o amenity=parking_space."],
+    machine_tag: ["Parcometro incompleto", "Ha vending=parking_tickets ma non amenity=vending_machine."],
+    fee_missing: ["Tariffa da indicare", "C'è un parcometro in questo parcheggio, ma fee manca o è no."],
+    spaces_capacity: ["Capienza troppo bassa", "I singoli posti disegnati qui dentro sono più di quelli in capacity."],
+    space_area: ["Dimensioni improbabili", "Un posto auto misura 10–15 m², qui sono meno di 5 o più di 40. Se l'area comprende più posti, serve capacity con il loro numero."],
+    space_capacity: ["capacity:* su un singolo posto", "Per i singoli posti il tipo va in parking_space, per esempio parking_space=disabled."],
+    space_tag: ["parking_space su un parcheggio", "parking_space vale solo per i singoli posti. Se questo è un posto serve amenity=parking_space, altrimenti capacity:disabled e simili."],
+    open_way: ["Area non chiusa", "Il parcheggio è una linea aperta: l'ultimo nodo deve coincidere con il primo."],
+    overlap: ["Aree sovrapposte", "Più di metà di quest'area è dentro un altro parcheggio dello stesso tipo."],
+    old_tags: ["Tag superati", "Usa capacity:disabled invece di disabled_spaces, orientation invece di parking:orientation, bicycle_parking=stands invece di sheffield."],
+    entrance_type: ["Tipo di ingresso da indicare", "Un ingresso deve avere parking=underground, multi-storey o rooftop, come il parcheggio a cui porta."],
+  };
+  const NOTES = {
+    on_node: ["È solo un nodo", "Su OSM è un punto. Se dalle foto aeree si vede il contorno, è meglio disegnare l'area."],
   };
   const VEH = Object.fromEntries(VEHICLES.map(([t, paths, name, desc]) => [t, { paths, name, desc }]));
   const KIND = Object.fromEntries(KINDS.map(([t, color, name, desc]) => [t, { color, name, desc }]));
+  const EQUIP = Object.fromEntries(EQUIPMENT.map(([t, paths, name, desc, one]) => [t, { paths, color: EQUIPMENT_COLOR, name, desc, one }]));
   const RES = Object.fromEntries(RESERVED.map(([t, color, name, desc]) => [t, { color, name, desc }]));
   const OSM_TYPE = { n: "node", w: "way", r: "relation" };
   const PCT = new Intl.NumberFormat("it-IT", { style: "percent", maximumFractionDigits: 1 });
@@ -64,16 +92,19 @@
   const fmtDate = (iso) => (iso && !isNaN(new Date(iso)) ? DATE_FMT.format(new Date(iso)) : "n/d");
   function readJSON(key) { try { return JSON.parse(localStorage.getItem(key)); } catch (err) { return null; } }
 
-  // Filtri: chiavi "v:<veicolo>", "k:<tipo>", "r:<riservati>" e "p:<problemi>". Un
-  // oggetto è visibile se sono attivi il suo veicolo, il suo tipo, la presenza o
-  // meno di problemi e almeno una delle sue categorie di posti riservati.
+  // Filtri: chiavi "v:<veicolo>", "k:<tipo>", "e:<elemento>", "r:<riservati>" e "p:<problemi>".
+  // Un parcheggio o un posto è visibile se sono attivi il suo veicolo, il suo tipo, l'esito dei
+  // controlli e almeno una delle sue categorie di posti riservati; gli altri elementi se sono
+  // attivi il loro tipo e l'esito dei controlli.
   const NEW_KEYS = [...VEHICLES.map(([t]) => "v:" + t), ...PROBLEMS.map(([t]) => "p:" + t)];
-  const ALL_KEYS = [...NEW_KEYS, ...KINDS.map(([t]) => "k:" + t), ...RESERVED.map(([t]) => "r:" + t), "r:no_reserved"];
+  const EQUIPMENT_KEYS = EQUIPMENT.map(([t]) => "e:" + t);
+  const ALL_KEYS = [...NEW_KEYS, ...EQUIPMENT_KEYS, ...KINDS.map(([t]) => "k:" + t), ...RESERVED.map(([t]) => "r:" + t), "r:no_reserved"];
   let saved = readJSON("pk-filters") || ALL_KEYS;
   if (!saved.some((k) => k.startsWith("v:"))) saved = [...saved, ...NEW_KEYS]; // salvati prima che ci fossero i veicoli
+  if (!saved.some((k) => k.startsWith("e:"))) saved = [...saved, ...EQUIPMENT_KEYS, "p:note"];
   const enabled = new Set(saved.filter((k) => ALL_KEYS.includes(k)));
-  const passes = (o) => enabled.has("v:" + o.vehicle) && enabled.has("k:" + o.kind) && enabled.has(o.problems ? "p:yes" : "p:no")
-    && (o.reserved.length ? o.reserved.some((r) => enabled.has("r:" + r)) : enabled.has("r:no_reserved"));
+  const passes = (o) => enabled.has("p:" + o.state) && (EQUIP[o.kind] ? enabled.has("e:" + o.kind) : enabled.has("v:" + o.vehicle) && enabled.has("k:" + o.kind)
+    && (o.reserved.length ? o.reserved.some((r) => enabled.has("r:" + r)) : enabled.has("r:no_reserved")));
 
   // ---------------------------------------------------------------- legenda
   // Clic sul nome: mostra/nasconde la categoria (simbolo sbiadito se nascosta).
@@ -114,6 +145,7 @@
   legendGroup("Veicolo", { scope: "nella vista" }, "v:", VEHICLES, (paths) => `<span class="glyph">${glyph(paths)}</span>`);
   legendGroup("Capienza", { ring: "anello esterno" }, "k:", KINDS, (color) => `<span class="swatch" style="background:${color}"></span>`);
   legendGroup("Controlli", { ring: "anello interno" }, "p:", PROBLEMS, (color, t) => `<span class="swatch ${t === "yes" ? "problem" : ""}" style="background:${color}"></span>`);
+  legendGroup("Altri Elementi", { ring: "anello esterno", open: false }, "e:", EQUIPMENT, (paths) => `<span class="glyph square" style="background:${EQUIPMENT_COLOR}">${glyph(paths)}</span>`);
   legendGroup("Posti Riservati", { ring: "anello medio", open: false }, "r:", [...RESERVED, NO_RESERVED], (color, t) =>
     `<span class="swatch ring${t === "no_reserved" ? " none" : ""}" style="border-color:${color}"></span>`);
 
@@ -137,15 +169,16 @@
   const map = UI.createMap(cfg, savedView && { center: savedView.center || cfg.center, zoom: savedView.zoom ?? cfg.zoom });
 
   // ---------------------------------------------------------------- simboli
+  // Gli elementi che non sono parcheggi sono quadrati; i singoli posti sono aree (vedi "livelli").
   // Come sugli altri siti: un cerchio del colore della categoria principale (qui la
   // capienza) con il disegno del veicolo, e attorno un anello con un tratto per ogni
   // categoria di posti riservati. Un punto arancione segnala un problema.
   // Le immagini si disegnano quando servono: "pk|veicolo|tipo|riservati|problemi".
   const RATIO = 3, SIZE = 34;
-  const iconKey = (o) => `pk|${o.vehicle}|${o.kind}|${o.reserved.join(",")}|${o.problems ? 1 : ""}`;
-  const iconScale = (o) => (o.kind === "space" ? 0.62 : o.capacity >= 100 ? 1.2 : o.capacity >= 50 ? 1.08 : 0.96);
+  const iconKey = (o) => `pk|${o.vehicle}|${o.kind}|${o.reserved.join(",")}|${o.state === "yes" ? 1 : ""}`;
+  const iconScale = (o) => (EQUIP[o.kind] ? 0.8 : o.capacity >= 100 ? 1.2 : o.capacity >= 50 ? 1.08 : 0.96);
   // I disegni della legenda come forme per il canvas: [forma, spessore].
-  const SHAPES = Object.fromEntries(VEHICLES.map(([t, paths]) => {
+  const SHAPES = Object.fromEntries([...VEHICLES, ...EQUIPMENT].map(([t, paths]) => {
     const svg = new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg">${paths}</svg>`, "image/svg+xml").documentElement;
     return [t, [...svg.children].map((el) => {
       const path = new Path2D(el.getAttribute("d") || undefined), n = (a) => +el.getAttribute(a);
@@ -164,24 +197,23 @@
     const m = SIZE / 2, r = 10.5, ring = 3;
     const disc = (x, y, radius, color) => { g.beginPath(); g.arc(x, y, radius, 0, 2 * Math.PI); g.fillStyle = color; g.fill(); };
     g.shadowColor = "rgba(16,24,40,.35)"; g.shadowBlur = 2 * RATIO; g.shadowOffsetY = 0.5 * RATIO;
-    disc(m, m, reserved.length ? r + ring + 1.5 : r + 1.5, "#fff");
+    const square = (radius, corner, color) => { g.beginPath(); g.roundRect(m - radius, m - radius, 2 * radius, 2 * radius, corner); g.fillStyle = color; g.fill(); };
+    if (EQUIP[kind]) square(r + 1.5, 6, "#fff"); else disc(m, m, reserved.length ? r + ring + 1.5 : r + 1.5, "#fff");
     g.shadowColor = "transparent";
-    disc(m, m, r, KIND[kind].color);
+    if (EQUIP[kind]) square(r, 4.5, EQUIPMENT_COLOR); else disc(m, m, r, KIND[kind].color);
     g.lineWidth = ring;
     reserved.forEach((name, i) => {
       const a = (k) => -Math.PI / 2 + (k * 2 * Math.PI) / reserved.length;
       g.beginPath(); g.arc(m, m, r + ring / 2, a(i), a(i + 1)); g.strokeStyle = RES[name].color; g.stroke();
     });
-    if (kind !== "space") {
-      const k = 14 / 24;
-      g.save();
-      g.translate(m - 12 * k, m - 12 * k); g.scale(k, k);
-      g.strokeStyle = "#fff"; g.lineCap = g.lineJoin = "round";
-      for (const [path, width] of SHAPES[vehicle]) { g.lineWidth = width; g.stroke(path); }
-      g.restore();
-    }
+    const k = 14 / 24;
+    g.save();
+    g.translate(m - 12 * k, m - 12 * k); g.scale(k, k);
+    g.strokeStyle = "#fff"; g.lineCap = g.lineJoin = "round";
+    for (const [path, width] of SHAPES[EQUIP[kind] ? kind : vehicle]) { g.lineWidth = width; g.stroke(path); }
+    g.restore();
     if (problems) {
-      const d = (reserved.length ? r + ring : r) * Math.SQRT1_2;
+      const d = EQUIP[kind] ? r - 1 : (reserved.length ? r + ring : r) * Math.SQRT1_2;
       disc(m + d, m - d, 4.6, "#fff");
       disc(m + d, m - d, 3.4, PROBLEM_COLOR);
     }
@@ -197,25 +229,43 @@
   // aggiungono a ogni caricamento.
   map.on("style.load", () => {
     if (map.getSource("parkings")) return;
-    map.addSource("shape", { type: "geojson", data: empty });
-    map.addSource("parkings", { type: "geojson", data: empty });
-    // Contorno del parcheggio aperto nel popup.
+    for (const id of ["areas", "shape", "parkings"]) map.addSource(id, { type: "geojson", data: empty });
+    // Da vicino: l'area di ogni parcheggio, appena colorata, e sopra i singoli posti.
+    const LOT = ["!", ["get", "space"]], SPACE = ["get", "space"], byZoom = (...stops) => ["interpolate", ["linear"], ["zoom"], ...stops];
+    map.addLayer({ id: "lots", type: "fill", source: "areas", filter: LOT, paint: { "fill-color": ["get", "color"], "fill-opacity": 0.14 } });
+    map.addLayer({ id: "lots-line", type: "line", source: "areas", filter: LOT, paint: { "line-color": ["get", "color"], "line-width": 1.2, "line-opacity": 0.7 } });
+    map.addLayer({ id: "spaces", type: "fill", source: "areas", filter: SPACE, paint: { "fill-color": ["get", "color"], "fill-opacity": 0.7 } });
+    map.addLayer({ id: "spaces-line", type: "line", source: "areas", filter: SPACE,
+      paint: { "line-color": ["case", ["get", "problem"], PROBLEM_COLOR, "#fff"],
+               "line-width": byZoom(15, 0.3, 17, ["case", ["get", "problem"], 1.4, 0.8], 19, ["case", ["get", "problem"], 2.6, 1.2]) } });
+    // Contorno dell'oggetto aperto nei dettagli.
     map.addLayer({ id: "shape-fill", type: "fill", source: "shape", filter: ["==", ["geometry-type"], "Polygon"],
       paint: { "fill-color": "#2563eb", "fill-opacity": 0.15 } });
     map.addLayer({ id: "shape-line", type: "line", source: "shape", filter: ["!=", ["geometry-type"], "Point"],
       paint: { "line-color": "#2563eb", "line-width": 2.5 } });
-    map.addLayer({ id: "parkings", type: "symbol", source: "parkings",
+    // Posti senza area: quelli su un nodo, e tutti da più lontano.
+    map.addLayer({ id: "space-points", type: "circle", source: "parkings", filter: SPACE,
+      paint: { "circle-color": ["get", "color"], "circle-radius": byZoom(13, 1.8, 15, 3, 17, 5, 19, 8),
+               "circle-stroke-width": byZoom(13, 0.4, 16, 1.5), "circle-stroke-color": ["case", ["get", "problem"], PROBLEM_COLOR, "#fff"] } });
+    map.addLayer({ id: "parkings", type: "symbol", source: "parkings", filter: LOT,
       layout: { "icon-image": ["get", "icon"], "icon-allow-overlap": true, "icon-ignore-placement": true,
-                "icon-size": ["interpolate", ["linear"], ["zoom"], 11, ["*", 0.5, ["get", "scale"]], 14, ["*", 0.75, ["get", "scale"]], 17, ["get", "scale"]],
+                "icon-size": ["interpolate", ["linear"], ["zoom"], 11, ["*", 0.5, ["get", "far"]], 14, ["*", 0.75, ["get", "far"]], 17, ["get", "scale"]],
                 // sopra i parcheggi con più informazioni, sotto quelli senza
                 "symbol-sort-key": ["get", "order"] } });
     render();
   });
-  map.on("mouseenter", "parkings", () => (map.getCanvas().style.cursor = "pointer"));
-  map.on("mouseleave", "parkings", () => (map.getCanvas().style.cursor = ""));
-  map.on("click", "parkings", (e) => {
-    const f = e.features[0];
-    openPopup(f.properties.id, UI.pointOf(f));
+  // Al clic vince ciò che sta sopra; il parcheggio risponde in tutta la sua area.
+  const CLICKABLE = ["parkings", "space-points", "spaces", "lots"];
+  function hit({ x, y }, around = 0) {
+    const layers = CLICKABLE.filter((id) => map.getLayer(id));
+    const found = layers.length ? map.queryRenderedFeatures([[x - around, y - around], [x + around, y + around]], { layers }) : [];
+    return layers.map((id) => found.find((f) => f.layer.id === id)).find(Boolean);
+  }
+  map.on("mousemove", (e) => { map.getCanvas().style.cursor = hit(e.point) ? "pointer" : ""; });
+  map.on("click", (e) => {
+    let f = hit(e.point);
+    if (!f || f.layer.id === "lots") f = hit(e.point, HOVER.matches ? 2 : 8) || f; // i posti sono piccoli, specie con il dito
+    if (f) openPopup(f.properties.id, UI.pointOf(f));
   });
   map.once("style.load", openFromAddress);
   map.on("moveend", () => {
@@ -231,7 +281,8 @@
   // (non aggregati), viene riusata per gli zoom più alti senza nuove richieste.
   const MIN_TZ = 3, MAX_TZ = 15;
   const POINTS_FROM_TZ = 13; // sotto questo zoom si mostrano sempre aggregati
-  const TILE_LIMIT = 1500;   // anche da vicino, oltre questa soglia l'API aggrega
+  const SHAPES_FROM_TZ = 15; // da questo zoom si scaricano anche le aree
+  const TILE_LIMIT = 4000;   // anche da vicino, oltre questa soglia l'API aggrega
   const GRID = 4;            // celle di aggregazione per lato di tile
   const CACHE_MAX = 600;
   const cache = new Map();   // "z/x/y" -> {clustered, features}
@@ -268,6 +319,9 @@
     return null;
   }
 
+  // Alla tile basta un antenato con tutti i punti, ma da vicino servono anche le aree.
+  const complete = (z, x, y) => (z >= SHAPES_FROM_TZ ? cache.has(`${z}/${x}/${y}`) : !!cached(z, x, y));
+
   function remember(key, value) {
     cache.delete(key);
     cache.set(key, value);
@@ -280,7 +334,8 @@
     pending.add(key);
     try {
       const q = new URLSearchParams({ bbox: tileBbox(z, x, y).map((v) => v.toFixed(6)).join(","),
-                                      limit: String(z >= POINTS_FROM_TZ ? TILE_LIMIT : 1), grid: String(GRID) });
+                                      limit: String(z >= POINTS_FROM_TZ ? TILE_LIMIT : 1), grid: String(GRID),
+                                      ...(z >= SHAPES_FROM_TZ && { shapes: "yes" }) });
       const fc = await UI.getJSON(`${API}/v1/parkings?${q}`);
       if (generation !== null && fc.generation !== generation) cache.clear(); // nuovi dati sul server
       generation = fc.generation;
@@ -295,7 +350,7 @@
 
   let loads = 0, failure = null;
   async function update() {
-    const missing = visibleTiles().filter(([z, x, y]) => !cached(z, x, y));
+    const missing = visibleTiles().filter(([z, x, y]) => !complete(z, x, y));
     render();
     if (!missing.length) return;
     const loading = document.getElementById("loading");
@@ -317,16 +372,17 @@
   // ---------------------------------------------------------------- disegno
   const markers = new Map(); // firma dell'aggregato -> marker HTML
   let hoverPopup = null;
-  // "tipo|riservati|veicolo|problemi" (un'API meno recente non invia le ultime due parti).
+  const STATE = { problems: "yes", notes: "note" };
+  // "tipo|riservati|veicolo|esito dei controlli".
   const parseCombo = (key) => {
-    const [kind, list, vehicle, problems] = key.split("|");
-    return { kind, reserved: list ? list.split(",") : [], vehicle: vehicle || "car", problems: !!problems };
+    const [kind, list, vehicle, state] = key.split("|");
+    return { kind, reserved: list ? list.split(",") : [], vehicle, state: STATE[state] || "no" };
   };
 
   let listed = [], onlyClusters = false; // oggetti singoli visibili, per l'elenco
 
   function render() {
-    const seen = new Set(), used = new Set(), points = [], clusters = [];
+    const seen = new Set(), used = new Set(), points = [], areas = [], clusters = [];
     listed = [];
     const counts = {};
     const [w, s, e, n] = map.getBounds().toArray().flat();
@@ -334,7 +390,7 @@
     const tally = (o, k) => {
       total += k;
       const reserved = o.reserved.length ? o.reserved : ["no_reserved"];
-      for (const key of ["v:" + o.vehicle, "k:" + o.kind, o.problems ? "p:yes" : "p:no", ...reserved.map((r) => "r:" + r)])
+      for (const key of ["p:" + o.state, ...(EQUIP[o.kind] ? ["e:" + o.kind] : ["v:" + o.vehicle, "k:" + o.kind, ...reserved.map((r) => "r:" + r)])])
         counts[key] = (counts[key] || 0) + k;
     };
     for (const [z, x, y] of visibleTiles()) {
@@ -351,35 +407,45 @@
         }
         if (seen.has(p.id)) continue;
         seen.add(p.id);
-        const o = { vehicle: p.vehicle || "car", kind: p.kind, reserved: p.reserved, capacity: p.capacity, problems: !!p.flags };
+        const o = { vehicle: p.vehicle, kind: p.kind, reserved: p.reserved, capacity: p.capacity, state: p.flags ? "yes" : p.notes ? "note" : "no" };
         if (inView) tally(o, 1);
         if (!passes(o)) continue;
         if (inView) listed.push({ id: p.id, at: [lon, lat], ...o });
-        points.push({ type: "Feature", geometry: f.geometry,
-          properties: { id: p.id, lon, lat, icon: iconKey(o), scale: iconScale(o), order: p.kind === "none" ? 0 : 1 + p.reserved.length } });
+        // Da lontano (far) gli altri elementi sono piccoli: contano i parcheggi.
+        const space = p.kind === "space", base = { id: p.id, lon, lat, space, color: colorOf(o), problem: o.state === "yes" };
+        if (p.shape && !EQUIP[p.kind]) areas.push({ type: "Feature", geometry: p.shape, properties: base });
+        if (space && p.shape) continue; // basta l'area
+        points.push({ type: "Feature", geometry: f.geometry, properties: space ? base
+          : { ...base, icon: iconKey(o), scale: iconScale(o), far: EQUIP[p.kind] ? 0.45 : iconScale(o), order: EQUIP[p.kind] ? -1 : p.kind === "none" ? 0 : 1 + p.reserved.length } });
       }
     }
+    map.getSource("areas")?.setData({ type: "FeatureCollection", features: areas });
     map.getSource("parkings")?.setData({ type: "FeatureCollection", features: points }); // gli aggregati non aspettano la mappa di base
     renderClusters(clusters);
     updateLegendCounts(counts, total);
     onlyClusters = clusters.length > 0 && !listed.length;
     UI.refreshObjects();
-    if (clusters.length || (points.length && map.getSource("parkings"))) UI.drawn();
+    if (clusters.length || (points.length + areas.length && map.getSource("parkings"))) UI.drawn();
   }
 
+  // Un posto ha il colore della categoria a cui è riservato.
+  const colorOf = (o) => (EQUIP[o.kind] || (o.kind === "space" && RES[o.reserved[0]]) || KIND[o.kind]).color;
+
   // Elenco degli oggetti nella vista: la stessa scheda, aperta anche da tastiera.
-  const titleOf = (vehicle, kind) => (kind === "space" ? "Posto riservato" : vehicle === "car" ? "Parcheggio" : `Parcheggio per ${VEH[vehicle].name.toLowerCase()}`);
+  const titleOf = ({ vehicle, kind, reserved, capacity }) => (EQUIP[kind] ? EQUIP[kind].one
+    : kind === "space" ? (capacity > 1 ? "Posti" : "Posto") + (reserved.length ? (capacity > 1 ? " riservati" : " riservato") : " auto") : vehicle === "car" ? "Parcheggio" : `Parcheggio per ${VEH[vehicle].name.toLowerCase()}`);
   UI.setObjects({
-    title: "Parcheggi nella vista",
+    title: "Parcheggi ed elementi nella vista",
     rows: () => (onlyClusters ? "Avvicinati per vedere i singoli parcheggi" : listed.map((o) => ({
-      id: o.id, at: o.at, color: KIND[o.kind].color, title: titleOf(o.vehicle, o.kind),
-      sub: [o.kind === "space" ? "" : o.capacity ? `${num(o.capacity)} ${o.capacity === 1 ? "posto" : "posti"}` : KIND[o.kind].name,
-        ...o.reserved.map((r) => RES[r].name), o.problems ? "Con Problemi" : ""].filter(Boolean).join(" · "),
+      id: o.id, at: o.at, color: colorOf(o), title: titleOf(o),
+      sub: [EQUIP[o.kind] || (o.kind === "space" && !(o.capacity > 1)) ? "" : o.capacity ? `${num(o.capacity)} ${o.capacity === 1 ? "posto" : "posti"}` : KIND[o.kind].name,
+        ...o.reserved.map((r) => RES[r].name), o.state === "yes" ? "Con Problemi" : o.state === "note" ? "Solo un Nodo" : ""].filter(Boolean).join(" · "),
     }))),
     open: (row) => openPopup(row.id, row.at),
   });
 
   const MIN_SPACING = 110; // distanza minima in px tra i centri di due aggregati
+  const sumOf = (counts) => Object.values(counts).reduce((a, b) => a + b, 0);
   const pieRadius = (total) => Math.round(21 + 7 * Math.log10(total + 1));
 
   // Unisce gli aggregati che sullo schermo si sovrapporrebbero, così la mappa
@@ -387,21 +453,22 @@
   function mergeOnScreen(clusters) {
     const items = [];
     for (const f of clusters) {
-      const vehicles = {}, kinds = {}, reserved = {};
-      let total = 0, problems = 0;
+      const vehicles = {}, kinds = {}, equipment = {}, reserved = {}, states = {};
+      let total = 0;
       for (const [key, n] of Object.entries(f.properties.counts)) {
         const o = parseCombo(key);
         if (!passes(o)) continue;
-        vehicles[o.vehicle] = (vehicles[o.vehicle] || 0) + n;
-        kinds[o.kind] = (kinds[o.kind] || 0) + n;
+        const own = EQUIP[o.kind] ? equipment : kinds;
+        own[o.kind] = (own[o.kind] || 0) + n;
+        if (own === kinds) vehicles[o.vehicle] = (vehicles[o.vehicle] || 0) + n;
         for (const r of o.reserved) reserved[r] = (reserved[r] || 0) + n;
-        if (o.problems) problems += n;
+        states[o.state] = (states[o.state] || 0) + n;
         total += n;
       }
       if (!total) continue;
       const [lon, lat] = f.geometry.coordinates;
       const pt = map.project([lon, lat]);
-      items.push({ lon, lat, x: pt.x, y: pt.y, vehicles, kinds, reserved, problems, total });
+      items.push({ lon, lat, x: pt.x, y: pt.y, vehicles, kinds, equipment, reserved, states, total });
     }
     items.sort((a, b) => b.total - a.total);
     const kept = [];
@@ -414,8 +481,9 @@
       for (const k of ["lon", "lat", "x", "y"]) host[k] = (host[k] * host.total + it[k] * it.total) / sum;
       add(host.vehicles, it.vehicles);
       add(host.kinds, it.kinds);
+      add(host.equipment, it.equipment);
       add(host.reserved, it.reserved);
-      host.problems += it.problems;
+      add(host.states, it.states);
       host.total = sum;
     }
     return kept;
@@ -425,7 +493,7 @@
     const keep = new Set();
     for (const c of mergeOnScreen(clusters)) {
       const center = [c.lon, c.lat];
-      const sig = `${c.lon.toFixed(5)},${c.lat.toFixed(5)}|${JSON.stringify([c.vehicles, c.kinds, c.reserved, c.problems])}`;
+      const sig = `${c.lon.toFixed(5)},${c.lat.toFixed(5)}|${JSON.stringify([c.vehicles, c.kinds, c.equipment, c.reserved, c.states])}`;
       keep.add(sig);
       if (markers.has(sig)) continue;
       const el = pieElement(c);
@@ -453,9 +521,9 @@
     }
   }
 
-  // Grafico ad anelli concentrici con il totale al centro: esterno = capienza,
+  // Grafico ad anelli concentrici con il totale al centro: esterno = capienza e altri elementi,
   // centrale = quota degli oggetti con ciascuna categoria di posti riservati,
-  // interno = quota degli oggetti con problemi. Le misure sono quelle degli altri siti.
+  // interno = quota degli oggetti con problemi o solo su un nodo. Le misure sono quelle degli altri siti.
   function ring(r, outer, inner, parts, total) {
     let angle = -Math.PI / 2, out = "";
     const p = (rad, a) => `${(r + rad * Math.cos(a)).toFixed(2)} ${(r + rad * Math.sin(a)).toFixed(2)}`;
@@ -477,36 +545,37 @@
     const r = pieRadius(c.total);
     const r1 = r * 0.74, r2 = r * 0.56, r3 = r * 0.47; // limiti degli anelli
     const track = (outer, inner) => `<circle cx="${r}" cy="${r}" r="${(outer + inner) / 2}" class="track" stroke-width="${outer - inner}"/>`;
-    const sum = Object.values(c.reserved).reduce((a, b) => a + b, 0);
+    const sum = sumOf(c.reserved);
     const size = r * 2;
     const el = document.createElement("button");
     el.type = "button";
     el.className = "pie";
     el.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
       <circle cx="${r}" cy="${r}" r="${r}" class="bg"/>
-      ${ring(r, r, r1 + 1, KINDS.map(([t, color]) => [color, c.kinds[t] || 0]), c.total)}
+      ${ring(r, r, r1 + 1, [...KINDS.map(([t, color]) => [color, c.kinds[t] || 0]), [EQUIPMENT_COLOR, sumOf(c.equipment)]], c.total)}
       ${ring(r, r1, r2 + 1, RESERVED.map(([t, color]) => [color, c.reserved[t] || 0]), Math.max(c.total, sum))}
-      ${track(r2, r3)}${ring(r, r2, r3, [[PROBLEM_COLOR, c.problems]], c.total)}
+      ${track(r2, r3)}${ring(r, r2, r3, [[PROBLEM_COLOR, c.states.yes || 0], [NOTE_COLOR, c.states.note || 0]], c.total)}
       <text x="50%" y="50%" text-anchor="middle" dominant-baseline="central" font-size="${Math.max(10, Math.round(r3 * 0.68))}">${num(c.total)}</text></svg>`;
     return el;
   }
 
   // Lo stesso contenuto in una frase, per chi usa la tastiera o un lettore di schermo.
-  const pieLabel = (c) => `${num(c.total)} tra parcheggi e posti singoli, ${PCT.format((c.kinds.capacity || 0) / c.total)} con la capienza, ${
-    PCT.format(c.problems / c.total)} con problemi: ingrandisci`;
+  const pieLabel = (c) => `${num(c.total)} tra parcheggi, posti singoli e altri elementi, ${num(c.kinds.none || 0)} parcheggi senza capienza, ${
+    num(c.states.yes || 0)} oggetti con problemi: ingrandisci`;
 
   function pieDetails(c) {
+    const { yes, note } = c.states, others = sumOf(c.equipment);
     const row = (sw, name, n) => `<tr><td>${sw}${name}</td><td class="n">${PCT.format(n / c.total)}</td><td class="n">${num(n)}</td></tr>`;
     const rows = (defs, counts, sw) => defs.filter(([t]) => counts[t]).map(([t, v, name]) => row(sw(v), name, counts[t])).join("");
     const dot = (color) => `<span class="sw" style="background:${color}"></span>`;
     const ringRows = (name, body) => (body ? `<tr class="ring-name"><td colspan="3">${name}</td></tr>${body}` : "");
     const groups = [
       rows(VEHICLES, c.vehicles, glyph),
-      ringRows("Anello esterno", rows(KINDS, c.kinds, dot)),
+      ringRows("Anello esterno", rows(KINDS, c.kinds, dot) + (others ? row(dot(EQUIPMENT_COLOR), "Altri Elementi", others) : "")),
       ringRows("Anello medio", rows(RESERVED, c.reserved, (color) => `<span class="sw ring" style="border-color:${color}"></span>`)),
-      ringRows("Anello interno", c.problems ? row(dot(PROBLEM_COLOR), "Con Problemi", c.problems) : ""),
+      ringRows("Anello interno", (yes ? row(dot(PROBLEM_COLOR), "Con Problemi", yes) : "") + (note ? row(dot(NOTE_COLOR), "Solo un Nodo", note) : "")),
     ];
-    return `<div class="pie-details"><b>${num(c.total)} tra parcheggi e posti singoli</b>
+    return `<div class="pie-details"><b>${num(c.total)} tra parcheggi, posti e altri elementi</b>
       <table>${groups.join("")}</table>
       <div class="hint">Clic per ingrandire</div></div>`;
   }
@@ -543,8 +612,17 @@
     ["parking", "Tipo", TYPE_NAME], ["bicycle_parking", "Tipo", RACK_NAME], ["access", "Accesso", ACCESS_NAME],
     ["fee", "A pagamento", YES_NO], ["charge", "Tariffa"], ["maxstay", "Sosta massima"], ["maxheight", "Altezza massima"],
     ["covered", "Coperto", YES_NO], ["cargo_bike", "Bici cargo", { ...YES_NO, designated: "Posti dedicati" }],
-    ["park_ride", "Park and ride", YES_NO], ["opening_hours", "Orari"], ["operator", "Gestore"],
+    ["park_ride", "Park and ride", YES_NO], ["opening_hours", "Orari"], ["ref", "Numero"], ["operator", "Gestore"],
   ];
+  // Gli altri elementi: nome più preciso, secondo il tag.
+  const EXACT = { payment_terminal: "Cassa automatica", payment_centre: "Cassa", ticket_validator: "Validatrice di biglietti",
+    toll_booth: "Casello", height_restrictor: "Limitatore di altezza", sliding_gate: "Cancello scorrevole" };
+  const PAYMENTS = { coins: "monete", notes: "banconote", cash: "contanti", cards: "carte", credit_cards: "carte di credito", debit_cards: "bancomat",
+    contactless: "contactless", app: "app", telepass: "Telepass" };
+  const payments = (tags) => Object.keys(PAYMENTS).filter((k) => tags["payment:" + k] === "yes").map((k) => PAYMENTS[k]).join(", ");
+  // Ciò che altri strumenti (StreetComplete, JOSM, Osmose) chiedono per ogni parcheggio: manca
+  // quasi ovunque, quindi è solo un suggerimento.
+  const USEFUL = [["parking", "il tipo"], ["access", "l'accesso"], ["fee", "se si paga"]];
   const factValue = (v, names) => esc((names && (names[v] || names[v.toLowerCase()])) || v);
   // Solo indirizzi http(s): il valore viene dai tag OSM, modificabili da chiunque.
   function website(tags) {
@@ -603,8 +681,10 @@
     if (!popup.isOpen()) return; // chiuso, o ne è stato aperto un altro
     const p = d.properties, tags = p.tags, [lon, lat] = d.geometry.coordinates;
     showShape(p.shape);
-    const space = p.kind === "space", vehicle = p.vehicle || "car", flags = p.flags || [];
-    const title = titleOf(vehicle, p.kind);
+    const space = p.kind === "space", equipment = EQUIP[p.kind], flags = p.flags || [], notes = p.notes || [];
+    const title = (equipment && (EXACT[tags.amenity] || EXACT[tags.barrier])) || titleOf(p);
+    const useful = p.vehicle === "car" && !space ? USEFUL.filter(([k]) => !tags[k] && !(k === "fee" && flags.includes("fee_missing"))) : [], pay = payments(tags);
+    const messages = (keys, texts) => keys.map((k) => texts[k] || [k, ""]).map(([name, text]) => `<li><b>${esc(name)}</b><br>${esc(text)}</li>`).join("");
     const incomplete = p.kind === "none" || p.kind === "partial";
     const facts = FACTS.filter(([k]) => tags[k]);
     const type = OSM_TYPE[p.id[0]], osmId = p.id.slice(1);
@@ -614,21 +694,22 @@
     const idUrl = `https://www.openstreetmap.org/edit?editor=id&${type}=${osmId}#${new URLSearchParams(CHANGESET).toString().replace(/\+/g, "%20")}`;
     popup.setHTML(`<div class="popup">
       <h2>${esc(tags.name || title)}</h2>
-      ${tags.name && vehicle !== "car" ? `<div class="addr">${title}</div>` : ""}
+      ${tags.name && p.vehicle !== "car" ? `<div class="addr">${title}</div>` : ""}
       ${address ? `<div class="addr">${esc(address)}</div>` : ""}
-      <div class="badges">${badge(KIND[p.kind])}
+      <div class="badges">${badge(equipment || KIND[p.kind])}
         ${p.reserved.map((r) => badge(RES[r])).join("")}</div>
-      ${flags.length ? `<div class="problems"><b>Da controllare su OSM</b><ul>${flags.map((f) => FLAGS[f] || [f, ""]).map(([name, text]) =>
-        `<li><b>${esc(name)}</b><br>${esc(text)}</li>`).join("")}</ul></div>` : ""}
-      ${capacity.length ? `<table class="capacity">${capacity.map((k) =>
-        `<tr><th title="${esc(k)}">${esc(CAPACITY_NAME[k] || k.slice(9).replace(/_/g, " "))}</th><td>${capacityValue(tags[k])}</td></tr>`).join("")}</table>`
-        : space ? "" : '<div class="muted">Nessuna informazione sulla capienza.</div>'}
-      ${facts.length ? `<table class="facts">${facts.map(([k, name, names]) =>
-        `<tr><th title="${esc(k)}">${name}</th><td>${factValue(tags[k], names)}</td></tr>`).join("")}</table>` : ""}
+      ${flags.length ? `<div class="problems"><b>Da controllare su OSM</b><ul>${messages(flags, FLAGS)}</ul></div>` : ""}
+      ${notes.length ? `<div class="problems notes"><b>Si può migliorare</b><ul>${messages(notes, NOTES)}</ul></div>` : ""}
+      ${capacity.length || p.spaces_inside ? `<table class="capacity">${capacity.map((k) =>
+        `<tr><th title="${esc(k)}">${esc(CAPACITY_NAME[k] || k.slice(9).replace(/_/g, " "))}</th><td>${capacityValue(tags[k])}</td></tr>`).join("")}${p.spaces_inside ? `<tr><th>Posti singoli disegnati qui dentro</th><td>${num(p.spaces_inside)}</td></tr>` : ""}</table>`
+        : space || equipment ? "" : '<div class="muted">Nessuna informazione sulla capienza.</div>'}
+      ${facts.length || pay ? `<table class="facts">${facts.map(([k, name, names]) =>
+        `<tr><th title="${esc(k)}">${name}</th><td>${factValue(tags[k], names)}</td></tr>`).join("")}${pay ? `<tr><th title="payment:*">Pagamento</th><td>${esc(pay)}</td></tr>` : ""}</table>` : ""}
+      ${useful.length ? `<div class="muted small-note">Tag utili che mancano: ${useful.map(([k, name]) => `<code>${k}</code> (${name})`).join(", ")}.</div>` : ""}
       <div class="links"><a href="${esc(p.url)}" target="_blank" rel="noopener">OSM ${type}/${osmId}</a>
         ${site ? `<a href="${esc(site)}" target="_blank" rel="noopener">Sito web</a>` : ""}</div>
       <div class="editors">
-        <a class="ed${incomplete || flags.length ? " primary" : ""}" href="${esc(idUrl)}" target="_blank" rel="noopener">${
+        <a class="ed${incomplete || flags.length || notes.length ? " primary" : ""}" href="${esc(idUrl)}" target="_blank" rel="noopener">${
           incomplete ? "Aggiungi la capienza in iD" : "Modifica in iD"}</a>
         <button type="button" class="ed" data-josm="${esc(JSON.stringify({ lat, lon, select: type + osmId }))}">Apri in JOSM</button></div>
       ${UI.tagsTable(tags)}
@@ -662,13 +743,14 @@
     try {
       const s = await (await fetch(`${API}/v1/stats`)).json();
       const total = { v: s.vehicles && ((t) => s.vehicles[t].total + (t === "car" ? s.kinds.space : 0)), k: (t) => s.kinds[t],
-                      r: (t) => s.reserved[t], p: s.vehicles && ((t) => (t === "yes" ? s.problems : s.total - s.problems)) };
+                      r: (t) => s.reserved[t], e: (t) => s.kinds[t], p: (t) => ({ yes: s.problems, note: s.notes, no: s.total - s.problems - (s.notes || 0) })[t] };
       for (const key of ALL_KEYS) national[key] = total[key[0]]?.(key.slice(2));
       render();
       const { car, bicycle, motorcycle } = s.vehicles || {};
       document.getElementById("totals").innerHTML = car?.total ? `In Italia ci sono <b>${num(car.total)}</b> parcheggi per auto,
         <b>${PCT.format(car.with_capacity / car.total)}</b> con la capienza (<b>${num(car.capacity)}</b> posti in tutto),
-        <b>${num(bicycle.total)}</b> per biciclette e <b>${num(motorcycle.total)}</b> per moto.` : "";
+        <b>${num(bicycle.total)}</b> per biciclette e <b>${num(motorcycle.total)}</b> per moto.${s.kinds.payment ? ` Ci sono anche
+        <b>${num(s.kinds.space)}</b> posti singoli e <b>${num(s.kinds.payment)}</b> tra parcometri e casse.` : ""}` : "";
     } catch (err) { /* i totali sono facoltativi */ }
   }
 

@@ -10,8 +10,8 @@ CREATE TABLE IF NOT EXISTS kv_state (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
--- One row per parking or single space of the feed, with what the map and the
--- checks need. Tags are not copied: the details endpoint reads them from the feed.
+-- One row per parking, single space, ticket machine, entrance... of the feed,
+-- with what the map and the checks need. Tags are not copied: the details endpoint reads them from the feed.
 CREATE TABLE IF NOT EXISTS parking (
     osm_type   char(1) NOT NULL,
     osm_id     bigint NOT NULL,
@@ -35,8 +35,14 @@ ALTER TABLE parking
     ADD COLUMN IF NOT EXISTS flags     integer NOT NULL DEFAULT 0;   -- bit mask: Flag, all of them
 CREATE INDEX IF NOT EXISTS parking_shape_idx ON parking USING gist (shape);
 
+-- Added in 1.2: equipment and ordinary spaces.
+ALTER TABLE parking
+    ADD COLUMN IF NOT EXISTS show      smallint NOT NULL DEFAULT 0,    -- Show: when it is on the map
+    ADD COLUMN IF NOT EXISTS shown     boolean  NOT NULL DEFAULT true; -- the answer
+
 -- What the checks look for near a parking: entrances, barriers, ticket
--- machines, charging stations. Not shown on the map.
+-- machines, charging stations, streets with parking lanes. Kind 0 means
+-- nothing: the row only remembers that the object has been read.
 CREATE TABLE IF NOT EXISTS facility (
     osm_type   char(1) NOT NULL,
     osm_id     bigint NOT NULL,
