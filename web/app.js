@@ -81,15 +81,17 @@
   // Al passaggio del mouse: descrizione e totale in Italia.
   const legendEl = document.getElementById("legend");
   const legendItems = {};
+  const ACT = new Set(["k:none", "p:yes"]); // categorie su cui c'è da lavorare: in evidenza
   function legendGroup(title, prefix, items, swatch) {
     const h = document.createElement("div");
     h.className = "lg-title";
-    h.textContent = title;
+    // In cima alla colonna dei numeri: a che cosa si riferiscono.
+    h.innerHTML = `<span>${title}</span>${legendEl.children.length ? "" : '<span class="lg-scope">nella vista</span>'}`;
     legendEl.appendChild(h);
     for (const [t, color, name, desc] of items) {
       const key = prefix + t;
       const btn = document.createElement("button");
-      btn.className = "lg-item";
+      btn.className = ACT.has(key) ? "lg-item act" : "lg-item";
       btn.type = "button";
       btn.setAttribute("aria-pressed", String(enabled.has(key)));
       btn.innerHTML = `${swatch(color, t)}<span class="name">${name}</span>
@@ -121,13 +123,13 @@
     `<span class="swatch ring${t === "no_reserved" ? " none" : ""}" style="border-color:${color}"></span>`);
   legendGroup("Controlli", "p:", PROBLEMS, (color, t) => `<span class="swatch ${t === "yes" ? "problem" : ""}" style="background:${color}"></span>`);
 
-  // Percentuale di ogni categoria sugli oggetti nella vista (prima dei filtri).
-  function updateLegendShares(tally, total) {
+  // Oggetti di ogni categoria nella vista (prima dei filtri).
+  function updateLegendCounts(tally, total) {
     for (const key of ALL_KEYS) {
       const n = tally[key] || 0;
       const el = legendItems[key].querySelector(".lg-n");
-      el.textContent = total ? PCT.format(n / total) : "";
-      el.title = total ? `${NUM.format(n)} su ${NUM.format(total)} nella vista` : "";
+      el.textContent = total ? NUM.format(n) : "";
+      el.title = total ? `${PCT.format(n / total)} di ${NUM.format(total)} nella vista` : "";
     }
   }
 
@@ -217,7 +219,7 @@
     const f = e.features[0];
     openPopup(f.properties.id, UI.pointOf(f));
   });
-  map.on("load", update);
+  map.on("load", () => { update(); openFromAddress(); });
   map.on("moveend", () => {
     const c = map.getCenter();
     localStorage.setItem("pk-view", JSON.stringify({ center: [c.lng, c.lat], zoom: map.getZoom() }));
@@ -356,7 +358,7 @@
     }
     map.getSource("parkings").setData({ type: "FeatureCollection", features: points });
     renderClusters(clusters);
-    updateLegendShares(counts, total);
+    updateLegendCounts(counts, total);
   }
 
   const MIN_SPACING = 110; // distanza minima in px tra i centri di due aggregati
@@ -422,9 +424,14 @@
       });
       el.addEventListener("pointerleave", () => { hoverPopup?.remove(); hoverPopup = null; });
       markers.set(sig, new maplibregl.Marker({ element: el }).setLngLat(center).addTo(map));
+      el.setAttribute("aria-label", pieLabel(c)); // dopo addTo, che mette un'etichetta generica
     }
     for (const [sig, m] of markers) {
-      if (!keep.has(sig)) { m.remove(); markers.delete(sig); }
+      if (keep.has(sig)) continue;
+      // Chi usa la tastiera resta sulla mappa quando il suo aggregato si divide.
+      if (m.getElement() === document.activeElement) map.getCanvas().focus({ preventScroll: true });
+      m.remove();
+      markers.delete(sig);
     }
   }
 
@@ -454,7 +461,8 @@
     const track = (outer, inner) => `<circle cx="${r}" cy="${r}" r="${(outer + inner) / 2}" class="track" stroke-width="${outer - inner}"/>`;
     const sum = Object.values(c.reserved).reduce((a, b) => a + b, 0);
     const size = r * 2;
-    const el = document.createElement("div");
+    const el = document.createElement("button");
+    el.type = "button";
     el.className = "pie";
     el.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
       <circle cx="${r}" cy="${r}" r="${r}" class="bg"/>
@@ -464,6 +472,10 @@
       <text x="50%" y="50%" text-anchor="middle" dominant-baseline="central" font-size="${Math.max(10, Math.round(r3 * 0.68))}">${NUM.format(c.total)}</text></svg>`;
     return el;
   }
+
+  // Lo stesso contenuto in una frase, per chi usa la tastiera o un lettore di schermo.
+  const pieLabel = (c) => `${NUM.format(c.total)} tra parcheggi e posti singoli, ${PCT.format((c.kinds.capacity || 0) / c.total)} con la capienza, ${
+    PCT.format(c.problems / c.total)} con problemi: ingrandisci`;
 
   function pieDetails(c) {
     const row = (sw, name, n) => `<tr><td>${sw}${name}</td><td class="n">${PCT.format(n / c.total)}</td><td class="n">${NUM.format(n)}</td></tr>`;
@@ -490,9 +502,7 @@
   };
   const isCapacity = (k) => k === "capacity" || k.startsWith("capacity:");
   const capacityValue = (v) => (/^\d+$/.test(v) ? NUM.format(+v) : { yes: "Sì", no: "No" }[v] || esc(v));
-  const LIGHT = [RES.disabled.color, KIND.none.color]; // sfondi chiari: testo scuro
-  const badge = (color, name, desc) =>
-    `<span class="badge${LIGHT.includes(color) ? " light" : ""}" style="background:${color}" title="${esc(desc)}">${esc(name)}</span>`;
+  const badge = ({ color, name, desc }) => `<span title="${esc(desc)}">${UI.badge(name, color)}</span>`;
 
   // Le informazioni più utili, in italiano; tutte le altre sono nella tabella dei tag.
   const TYPE_NAME = {
@@ -546,8 +556,21 @@
 
   const showShape = (geometry) => map.getSource("shape")?.setData(geometry ? { type: "Feature", properties: {}, geometry } : empty);
 
+  // Il parcheggio aperto è nell'indirizzo (?r=w123, vedi ui.js), che così si può condividere.
+  async function openFromAddress() {
+    const id = UI.linkedId;
+    if (!/^[nwr]\d{1,18}$/.test(id || "")) return;
+    try {
+      const { geometry } = await UI.getJSON(`${API}/v1/parkings/${id}`);
+      if (map.getZoom() < POINTS_FROM_TZ || !map.getBounds().contains(geometry.coordinates)) map.jumpTo({ center: geometry.coordinates, zoom: 17 });
+      openPopup(id, geometry.coordinates);
+    } catch (err) {
+      UI.notice(err.status === 404 ? "Il parcheggio del link non è più su OSM" : UI.errorText(err), "Chiudi", () => UI.notice());
+    }
+  }
+
   async function openPopup(id, lngLat) {
-    const popup = UI.openDetails(lngLat, () => showShape(null));
+    const popup = UI.openDetails(lngLat, () => showShape(null), id);
     let d;
     try {
       const res = await fetch(`${API}/v1/parkings/${encodeURIComponent(id)}`);
@@ -573,8 +596,8 @@
       <h3>${esc(tags.name || title)}</h3>
       ${tags.name && vehicle !== "car" ? `<div class="addr">${title}</div>` : ""}
       ${address ? `<div class="addr">${esc(address)}</div>` : ""}
-      <div class="badges">${badge(KIND[p.kind].color, KIND[p.kind].name, KIND[p.kind].desc)}
-        ${p.reserved.map((r) => badge(RES[r].color, RES[r].name, RES[r].desc)).join("")}</div>
+      <div class="badges">${badge(KIND[p.kind])}
+        ${p.reserved.map((r) => badge(RES[r])).join("")}</div>
       ${flags.length ? `<div class="problems"><b>Da controllare su OSM</b><ul>${flags.map((f) => FLAGS[f] || [f, ""]).map(([name, text]) =>
         `<li><b>${esc(name)}</b><br>${esc(text)}</li>`).join("")}</ul></div>` : ""}
       ${capacity.length ? `<table class="capacity">${capacity.map((k) =>
@@ -585,7 +608,7 @@
       <div class="links"><a href="${esc(p.url)}" target="_blank" rel="noopener">OSM ${type}/${num}</a>
         ${site ? `<a href="${esc(site)}" target="_blank" rel="noopener">Sito web</a>` : ""}</div>
       <div class="editors">
-        <a class="ed${p.kind === "none" || p.kind === "partial" ? " primary" : ""}" href="${esc(idUrl)}" target="_blank" rel="noopener">${
+        <a class="ed primary" href="${esc(idUrl)}" target="_blank" rel="noopener">${
           p.kind === "none" || p.kind === "partial" ? "Aggiungi la capienza in iD" : "Modifica in iD"}</a>
         <button type="button" class="ed" data-josm="${esc(JSON.stringify({ lat, lon, select: type + num }))}">Apri in JOSM</button></div>
       ${UI.tagsTable(tags)}

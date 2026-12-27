@@ -11,7 +11,6 @@
 .pie-details .icon { width: 14px; height: 14px; margin: 0 4px 0 -2px; vertical-align: -3px; }
 
 /* ---------- dettagli */
-.popup .badge.light { color: #18202c; }
 .popup table.capacity td { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
 .popup table.facts th { width: 45%; color: var(--muted); }
 .popup .problems { margin-top: 10px; padding: 9px 12px; border-radius: 10px; background: #fff4ed; color: #7c2d12; font-size: 13px; }
