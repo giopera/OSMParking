@@ -33,8 +33,8 @@ func View(cfg *config.Config) string {
 func Register(ctx context.Context, cfg *config.Config) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	body, err := json.Marshal(map[string]any{"filters": parking.Filters,
-		"description": "Parking viewer: OSM parkings, their capacity and reserved spaces, and what is around them"})
+	body, err := json.Marshal(map[string]any{"filters": parking.Filters, "areas": true,
+		"description": "Parking viewer: OSM parkings, single spaces, ticket machines, entrances and gates, and streets with parking lanes"})
 	if err != nil {
 		return err
 	}
@@ -71,11 +71,12 @@ func Register(ctx context.Context, cfg *config.Config) error {
 type Registration struct {
 	At      time.Time `json:"at"`
 	Filters []string  `json:"filters"`
+	Areas   bool      `json:"areas"` // with the polygons of relations
 }
 
 // Current reports whether the updater knows the filters of this version. Until
 // then the feed lacks some objects: it must not be read.
-func (r Registration) Current() bool { return slices.Equal(r.Filters, parking.Filters) }
+func (r Registration) Current() bool { return r.Areas && slices.Equal(r.Filters, parking.Filters) }
 
 // State is what the updater says about the feed (kv_state "osm").
 type State struct {

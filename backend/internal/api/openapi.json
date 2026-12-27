@@ -2,14 +2,14 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Parking viewer API",
-    "version": "1.1.0",
-    "description": "Car, bicycle, motorcycle and scooter parkings of Italy in OpenStreetMap, with their capacity, reserved spaces and mapping problems. Data © OpenStreetMap contributors, ODbL."
+    "version": "1.2.0",
+    "description": "Car, bicycle, motorcycle and scooter parkings of Italy in OpenStreetMap, their single spaces, ticket machines, entrances and gates, with capacity, reserved spaces and mapping problems. Data © OpenStreetMap contributors, ODbL."
   },
   "paths": {
     "/v1/parkings": {
       "get": {
         "summary": "Parkings in a bounding box",
-        "description": "GeoJSON. Above `limit` objects the answer is a grid of clusters (`clustered: true`): `counts` has the number of objects per `kind|reserved,reserved|vehicle|problems` (the last part is empty without problems). A point has `flags` when it has problems.",
+        "description": "GeoJSON. Above `limit` objects the answer is a grid of clusters (`clustered: true`): `counts` has the number of objects per `kind|reserved,reserved|vehicle|state`; `state` is `problems`, `notes` or empty, `vehicle` is empty for equipment. A point has `flags` when it has problems, and `notes` when it is fine but could be better.",
         "parameters": [
           {
             "name": "bbox",
@@ -24,7 +24,7 @@
             "name": "vehicles",
             "in": "query",
             "required": false,
-            "description": "Only parkings for these vehicles; the single spaces are for cars",
+            "description": "Only parkings for these vehicles; the single spaces are for cars, equipment has no vehicle",
             "schema": {
               "type": "array",
               "items": {
@@ -44,7 +44,7 @@
             "name": "kinds",
             "in": "query",
             "required": false,
-            "description": "Only these kinds: capacity (capacity=* tagged), partial (only capacity:<type>=*), none (no capacity), space (a single reserved space)",
+            "description": "Only these kinds: capacity (capacity=* tagged), partial (only capacity:<type>=*), none (no capacity), space (amenity=parking_space), payment (ticket machine, cash desk or validator), entrance (amenity=parking_entrance), gate and charging (only next to a parking), untagged (looks like a parking or a space, but has no amenity=*)",
             "schema": {
               "type": "array",
               "items": {
@@ -53,7 +53,12 @@
                   "capacity",
                   "partial",
                   "none",
-                  "space"
+                  "space",
+                  "payment",
+                  "entrance",
+                  "gate",
+                  "charging",
+                  "untagged"
                 ]
               }
             },
@@ -87,13 +92,27 @@
             "name": "problems",
             "in": "query",
             "required": false,
-            "description": "Only objects with (yes) or without (no) mapping problems",
+            "description": "Only objects with (yes) or without (no) mapping problems; notes are not problems",
             "schema": {
               "type": "string",
               "enum": [
                 "yes",
                 "no"
               ]
+            }
+          },
+          {
+            "name": "shapes",
+            "in": "query",
+            "required": false,
+            "description": "With yes, areas also have their polygon in `shape`",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "yes",
+                "no"
+              ],
+              "default": "no"
             }
           },
           {
@@ -131,7 +150,7 @@
     },
     "/v1/parkings/{id}": {
       "get": {
-        "summary": "One parking with all its tags, its shape and its problems",
+        "summary": "One object with all its tags, its shape and its problems",
         "parameters": [
           {
             "name": "id",
@@ -155,13 +174,13 @@
             "description": "Not found"
           }
         },
-        "description": "`flags` are the problems:\n- `no_entrance`: underground or multi-storey, without an amenity=parking_entrance within 100 m\n- `no_payment`: fee, without a barrier or toll booth within 60 m or a ticket machine within 200 m\n- `no_charging_station`: charging spaces, without an amenity=charging_station within 100 m\n- `duplicate`: a node inside the area of another parking of the same type\n- `disabled_spaces`: more single disabled spaces mapped inside than capacity:disabled\n- `capacity_area`: less than 7 or more than 100 m² for one space\n- `capacity_value`: capacity is not a positive number\n- `capacity_types`: a capacity:<type> greater than capacity\n- `fee_conflict`: fee=no with a price or a payment method\n- `parking_value`: unknown value of parking=*\n- `generic_name`: the name is only a description, such as Parcheggio"
+        "description": "`flags` are the problems:\n- `no_entrance`: underground or multi-storey, without an amenity=parking_entrance within 100 m\n- `no_payment`: fee, without a barrier or toll booth within 60 m or a ticket machine within 200 m\n- `no_charging_station`: charging spaces, without an amenity=charging_station within 100 m\n- `duplicate`: a node inside the area of another parking of the same type\n- `disabled_spaces`: more single disabled spaces mapped inside than capacity:disabled\n- `capacity_area`: less than 7 or more than 100 m² for one space\n- `capacity_value`: capacity is not a positive number, or a capacity:<type> is not a number, yes or no\n- `capacity_types`: a capacity:<type> greater than capacity\n- `fee_conflict`: fee=no with a price or a payment method\n- `parking_value`: unknown value of parking=*\n- `generic_name`: the name is only a description, such as Parcheggio\n- `machine_alone`: a parking ticket machine without a parking, a space or a street with parking lanes within 50 m\n- `space_alone`: a parking space that no parking contains (5 m of tolerance)\n- `no_amenity`: parking=*, parking_space=* or building=parking without amenity=*\n- `machine_tag`: vending=parking_tickets without amenity=vending_machine\n- `fee_missing`: a ticket machine at the parking, but no fee=* or fee=no\n- `spaces_capacity`: more single spaces mapped inside than capacity\n- `space_area`: a car space of less than 5 or more than 40 m², divided by its capacity\n- `space_capacity`: capacity:<type> on a single space, where parking_space=* is meant\n- `space_tag`: parking_space=* on a whole parking\n- `open_way`: an area drawn as an open line\n- `overlap`: more than half of the area is inside another parking of the same type\n- `old_tags`: deprecated tags (disabled_spaces, parking:orientation, bicycle_parking=sheffield)\n- `entrance_type`: an entrance without parking=underground, multi-storey or rooftop\n\n`notes`:\n- `on_node`: a parking (not underground) or a space mapped as a node: an area is better\n\n`spaces_inside` is the number of single spaces mapped inside the area of a parking."
       }
     },
     "/v1/stats": {
       "get": {
         "summary": "Number of objects per vehicle, kind, type of reserved space and problem",
-        "description": "`vehicles` counts the parkings without the single spaces, those with a capacity and their spaces; `no_reserved` counts the objects without reserved spaces; `problems` those with at least one of `flags`; `capacity_total` is the capacity of the car parkings.",
+        "description": "`vehicles` counts the parkings without the single spaces, those with a capacity and their spaces; `no_reserved` counts the objects (parkings and spaces) without reserved spaces; `problems` those with at least one of `flags`, notes excluded; `notes` those with only notes; `capacity_total` is the capacity of the car parkings.",
         "responses": {
           "200": {
             "description": "Counts"
