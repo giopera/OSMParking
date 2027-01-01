@@ -22,7 +22,7 @@ import (
 // The updater's side of the database, as its clients see it.
 const fakeUpdater = `
 	DROP SCHEMA IF EXISTS osm_feeds, osmu CASCADE;
-	DROP TABLE IF EXISTS kv_state, parking, facility, dataset, place;
+	DROP TABLE IF EXISTS kv_state, parking, facility, dataset, public.place; -- PostGIS has a tiger.place
 	CREATE EXTENSION IF NOT EXISTS postgis;
 	CREATE SCHEMA osmu;
 	CREATE SCHEMA osm_feeds;
