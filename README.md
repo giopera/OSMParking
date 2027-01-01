@@ -40,7 +40,7 @@ updater tracks.
 | `motorcycle` | `amenity=motorcycle_parking` |
 | `scooter` | `amenity=kick-scooter_parking`, `amenity=small_electric_vehicle_parking` |
 
-**Kind** (colour of the symbol, outer ring of the clusters)
+**Kind** (colour of the symbol, outer ring of the clusters, where the single spaces are not counted)
 
 | Kind | Meaning |
 | --- | --- |
@@ -57,6 +57,9 @@ updater tracks.
 "Next to" is within about 20 m. From zoom 15 the parkings and the spaces are drawn
 as coloured areas; a space has the colour of the type it is reserved for. The
 kinds from `payment` on are squares, and have no vehicle and no reserved spaces.
+
+**Parkings with single spaces mapped inside** (middle ring of the clusters): up close
+the spaces themselves are drawn.
 
 **Reserved spaces** (ring of the symbol, middle ring of the clusters; a parking can have several)
 
@@ -132,7 +135,7 @@ All endpoints are read-only and return JSON, with ETag caching and gzip.
 | --- | --- |
 | `GET /v1/parkings?bbox=minLon,minLat,maxLon,maxLat` | Parkings as GeoJSON, or clusters on a grid when there are more than `limit`. Filters: `vehicles`, `kinds`, `reserved` (comma-separated), `problems` (`yes` or `no`). With `shapes=yes` also the polygons of the areas. |
 | `GET /v1/parkings/{id}` | One object (`n123`, `w123` or `r123`): all its tags, its shape, its problems, the number of spaces mapped inside, its last edit. |
-| `GET /v1/stats` | Number of objects per vehicle, kind, type of reserved space and problem, total capacity. |
+| `GET /v1/stats` | Number of objects per vehicle, kind, type of reserved space and problem, total capacity, number of parkings with single spaces mapped inside. |
 | `GET /v1/status` | State of the OSM feed, last refresh, errors. |
 | `GET /healthz` | 200 when the database answers. |
 

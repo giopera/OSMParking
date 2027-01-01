@@ -31,7 +31,7 @@ import (
 )
 
 // Version of the API, reported by / and /v1/status.
-const Version = "1.2.0"
+const Version = "1.3.0"
 
 //go:embed openapi.json
 var openapiJSON []byte
@@ -370,7 +370,7 @@ func (s *Server) parkings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) points(ctx context.Context, p *query) ([]any, error) {
-	rows, err := s.pool.Query(ctx, `SELECT osm_type::text, osm_id, ST_X(geom), ST_Y(geom), vehicle, kind, reserved, capacity, flags,
+	rows, err := s.pool.Query(ctx, `SELECT osm_type::text, osm_id, ST_X(geom), ST_Y(geom), vehicle, kind, reserved, capacity, flags, has_spaces,
 			CASE WHEN $10 AND ST_Dimension(shape) = 2 THEN ST_AsGeoJSON(shape, 6) END
 		FROM parking WHERE `+where+` LIMIT $9`, p.args(p.limit, p.shapes)...)
 	if err != nil {
@@ -384,13 +384,17 @@ func (s *Server) points(ctx context.Context, p *query) ([]any, error) {
 		vehicle, kind, reserved int16
 		capacity                *int32
 		flags                   int32
+		hasSpaces               bool
 		shape                   *string
 	)
-	_, err = pgx.ForEachRow(rows, []any{&typ, &id, &x, &y, &vehicle, &kind, &reserved, &capacity, &flags, &shape}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&typ, &id, &x, &y, &vehicle, &kind, &reserved, &capacity, &flags, &hasSpaces, &shape}, func() error {
 		props := map[string]any{"id": typ + strconv.FormatInt(id, 10), "vehicle": parking.Vehicle(vehicle).String(),
 			"kind": parking.Kind(kind).String(), "reserved": reservedList(parking.Reserved(reserved))}
 		if capacity != nil {
 			props["capacity"] = *capacity
+		}
+		if hasSpaces {
+			props["has_spaces"] = true
 		}
 		if names := flagList(parking.Flag(flags)); len(names) > 0 {
 			props["flags"] = names
@@ -413,8 +417,8 @@ func (s *Server) clusters(ctx context.Context, p *query) ([]any, error) {
 	cell := max(p.bbox[2]-p.bbox[0], p.bbox[3]-p.bbox[1]) / float64(p.grid)
 	rows, err := s.pool.Query(ctx, `
 		SELECT floor(ST_X(geom) / $9::float8)::int AS cx, floor(ST_Y(geom) / $9::float8)::int AS cy,
-		       vehicle, kind, reserved, CASE WHEN `+problemsSQL+` <> 0 THEN 'problems' WHEN flags <> 0 THEN 'notes' ELSE '' END, count(*)::int, sum(ST_X(geom)), sum(ST_Y(geom))
-		FROM parking WHERE `+where+` GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 1, 2`, p.args(cell)...)
+		       vehicle, kind, reserved, CASE WHEN `+problemsSQL+` <> 0 THEN 'problems' WHEN flags <> 0 THEN 'notes' ELSE '' END, has_spaces, count(*)::int, sum(ST_X(geom)), sum(ST_Y(geom))
+		FROM parking WHERE `+where+` GROUP BY 1, 2, 3, 4, 5, 6, 7 ORDER BY 1, 2`, p.args(cell)...)
 	if err != nil {
 		return nil, err
 	}
@@ -429,10 +433,11 @@ func (s *Server) clusters(ctx context.Context, p *query) ([]any, error) {
 		key                     [2]int
 		vehicle, kind, reserved int16
 		state                   string
+		hasSpaces               bool
 		n                       int
 		sx, sy                  float64
 	)
-	if _, err := pgx.ForEachRow(rows, []any{&key[0], &key[1], &vehicle, &kind, &reserved, &state, &n, &sx, &sy}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&key[0], &key[1], &vehicle, &kind, &reserved, &state, &hasSpaces, &n, &sx, &sy}, func() error {
 		c := cells[key]
 		if c == nil {
 			c = &cluster{counts: map[string]int{}}
@@ -444,6 +449,9 @@ func (s *Server) clusters(ctx context.Context, p *query) ([]any, error) {
 		c.sy += sy
 		k := []string{parking.Kind(kind).String(), strings.Join(reservedList(parking.Reserved(reserved)), ","),
 			parking.Vehicle(vehicle).String(), state}
+		if hasSpaces {
+			k = append(k, "spaces")
+		}
 		c.counts[strings.Join(k, "|")] = n
 		return nil
 	}); err != nil {
@@ -521,7 +529,8 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	if cached(w, r, d.Generation) {
 		return
 	}
-	rows, err := s.pool.Query(ctx, `SELECT vehicle, kind, reserved, flags, count(*)::int, COALESCE(sum(capacity), 0)::bigint
+	rows, err := s.pool.Query(ctx, `SELECT vehicle, kind, reserved, flags, count(*)::int, COALESCE(sum(capacity), 0)::bigint,
+			count(*) FILTER (WHERE has_spaces)::int
 		FROM parking WHERE shown GROUP BY 1, 2, 3, 4`)
 	if err != nil {
 		fail(w, r, err)
@@ -531,6 +540,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		Total        int   `json:"total"`         // parkings, without the single spaces
 		WithCapacity int   `json:"with_capacity"` // those with capacity=*
 		Capacity     int64 `json:"capacity"`      // their spaces
+		WithSpaces   int   `json:"with_spaces"`   // those with single spaces mapped inside
 	}
 	kinds, reserved, flags, vehicles := map[string]int{}, map[string]int{}, map[string]int{}, map[string]*vehicleStats{}
 	for _, name := range parking.Kinds {
@@ -547,9 +557,9 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	}
 	var vehicle, kind, mask int16
 	var flag int32
-	var n, total, problems, notes int
+	var n, withSpaces, total, problems, notes int
 	var capacity int64
-	if _, err := pgx.ForEachRow(rows, []any{&vehicle, &kind, &mask, &flag, &n, &capacity}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&vehicle, &kind, &mask, &flag, &n, &capacity, &withSpaces}, func() error {
 		total += n
 		kinds[parking.Kind(kind).String()] += n
 		for _, name := range reservedList(parking.Reserved(mask)) {
@@ -570,6 +580,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 			v := vehicles[parking.Vehicle(vehicle).String()]
 			v.Total += n
 			v.Capacity += capacity
+			v.WithSpaces += withSpaces
 			if parking.Kind(kind) == parking.KindCapacity {
 				v.WithCapacity += n
 			}

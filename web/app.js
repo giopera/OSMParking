@@ -14,7 +14,7 @@
   // più categorie di posti riservati e zero o più problemi.
   // [chiave, disegno, etichetta, descrizione]
   const VEHICLES = [
-    ["car", '<path d="M8.5 20V4.5h5a4.4 4.4 0 0 1 0 8.8h-5" stroke-width="3"/>', "Auto", "Parcheggi per auto e singoli posti (amenity=parking, parking_space)"],
+    ["car", '<path d="M8.5 20V4.5h5a4.4 4.4 0 0 1 0 8.8h-5" stroke-width="3"/>', "Auto", "Parcheggi per auto (amenity=parking)"],
     ["bicycle", '<circle cx="5.5" cy="16.5" r="3.8"/><circle cx="18.5" cy="16.5" r="3.8"/><path d="M5.5 16.5 9 9h6.5l3 7.5M9 9l3.5 7.5L15.5 9M7.5 8h3M15.5 9l-.8-3h2.6"/>', "Biciclette", "Rastrelliere e depositi per biciclette (amenity=bicycle_parking)"],
     ["motorcycle", '<circle cx="5" cy="16.5" r="3.5"/><circle cx="19" cy="16.5" r="3.5"/><path d="M5 16.5 8.5 12H15l4 4.5L15.5 7H13M8.5 12 6 9.5h4.5l2 2.5M8.5 16.5h5L15 12"/>', "Moto", "Parcheggi per moto e scooter (amenity=motorcycle_parking)"],
     ["scooter", '<circle cx="5.5" cy="18" r="2.2"/><circle cx="18.5" cy="18" r="2.2"/><path d="M7.7 18h6.5a4 4 0 0 1 2.6-3.8L14.5 4.5H11"/>', "Monopattini", "Aree per monopattini e piccoli veicoli elettrici"],
@@ -24,8 +24,9 @@
     ["capacity", "#2563eb", "Capienza Indicata", "Parcheggi con il numero totale di posti (capacity). Il simbolo è più grande se i posti sono di più"],
     ["partial", "#475569", "Capienza Parziale", "Parcheggi con capacity:* solo per alcune categorie, senza il totale"],
     ["none", "#a3aebd", "Senza Capienza", "Parcheggi senza alcuna informazione sui posti"],
-    ["space", "#7c3aed", "Posti Singoli", "Singoli posti disegnati su OSM (amenity=parking_space). Da vicino sono aree colorate: viola, o del colore della categoria a cui sono riservati"],
   ];
+  // Negli aggregati non contano i singoli posti, ma i parcheggi che ne hanno.
+  const SPACES = ["space", "#7c3aed", "Con Posti Disegnati", "Parcheggi con i singoli posti disegnati al loro interno (amenity=parking_space). Da vicino i posti sono aree colorate: viola, o del colore della categoria a cui sono riservati"];
   // Ciò che serve a un parcheggio, in un quadrato: [chiave, disegno, etichetta, descrizione, nome di uno solo]
   const EQUIPMENT_COLOR = "#0f766e";
   const EQUIPMENT = [
@@ -83,7 +84,7 @@
     on_node: ["È solo un nodo", "Su OSM è un punto. Se dalle foto aeree si vede il contorno, è meglio disegnare l'area."],
   };
   const VEH = Object.fromEntries(VEHICLES.map(([t, paths, name, desc]) => [t, { paths, name, desc }]));
-  const KIND = Object.fromEntries(KINDS.map(([t, color, name, desc]) => [t, { color, name, desc }]));
+  const KIND = Object.fromEntries([...KINDS, ["space", SPACES[1], "Posto Singolo", "Singolo posto disegnato su OSM (amenity=parking_space)"]].map(([t, color, name, desc]) => [t, { color, name, desc }]));
   const EQUIP = Object.fromEntries(EQUIPMENT.map(([t, paths, name, desc, one]) => [t, { paths, color: EQUIPMENT_COLOR, name, desc, one }]));
   const RES = Object.fromEntries(RESERVED.map(([t, color, name, desc]) => [t, { color, name, desc }]));
   const OSM_TYPE = { n: "node", w: "way", r: "relation" };
@@ -98,13 +99,16 @@
   // attivi il loro tipo e l'esito dei controlli.
   const NEW_KEYS = [...VEHICLES.map(([t]) => "v:" + t), ...PROBLEMS.map(([t]) => "p:" + t)];
   const EQUIPMENT_KEYS = EQUIPMENT.map(([t]) => "e:" + t);
-  const ALL_KEYS = [...NEW_KEYS, ...EQUIPMENT_KEYS, ...KINDS.map(([t]) => "k:" + t), ...RESERVED.map(([t]) => "r:" + t), "r:no_reserved"];
+  const ALL_KEYS = [...NEW_KEYS, ...EQUIPMENT_KEYS, ...KINDS.map(([t]) => "k:" + t), "k:space", ...RESERVED.map(([t]) => "r:" + t), "r:no_reserved"];
   let saved = readJSON("pk-filters") || ALL_KEYS;
   if (!saved.some((k) => k.startsWith("v:"))) saved = [...saved, ...NEW_KEYS]; // salvati prima che ci fossero i veicoli
   if (!saved.some((k) => k.startsWith("e:"))) saved = [...saved, ...EQUIPMENT_KEYS, "p:note"];
   const enabled = new Set(saved.filter((k) => ALL_KEYS.includes(k)));
   const passes = (o) => enabled.has("p:" + o.state) && (EQUIP[o.kind] ? enabled.has("e:" + o.kind) : enabled.has("v:" + o.vehicle) && enabled.has("k:" + o.kind)
     && (o.reserved.length ? o.reserved.some((r) => enabled.has("r:" + r)) : enabled.has("r:no_reserved")));
+
+  // Da lontano, con il solo "Con Posti Disegnati" attivo si vedono i parcheggi che ne hanno.
+  const onlySpaces = () => enabled.has("k:space") && !KINDS.some(([t]) => enabled.has("k:" + t));
 
   // ---------------------------------------------------------------- legenda
   // Clic sul nome: mostra/nasconde la categoria (simbolo sbiadito se nascosta).
@@ -144,15 +148,18 @@
   const glyph = (paths) => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`;
   legendGroup("Veicolo", { scope: "nella vista" }, "v:", VEHICLES, (paths) => `<span class="glyph">${glyph(paths)}</span>`);
   legendGroup("Capienza", { ring: "Anello Esterno" }, "k:", KINDS, (color) => `<span class="swatch" style="background:${color}"></span>`);
+  legendGroup("Posti Singoli", { ring: "Anello Medio" }, "k:", [SPACES], (color) => `<span class="swatch" style="background:${color}"></span>`);
   legendGroup("Controlli", { ring: "Anello Interno" }, "p:", PROBLEMS, (color, t) => `<span class="swatch ${t === "yes" ? "problem" : ""}" style="background:${color}"></span>`);
   legendGroup("Altri Elementi", { ring: "Anello Esterno", open: false }, "e:", EQUIPMENT, (paths) => `<span class="glyph square" style="background:${EQUIPMENT_COLOR}">${glyph(paths)}</span>`);
   legendGroup("Posti Riservati", { ring: "Anello Medio", open: false }, "r:", [...RESERVED, NO_RESERVED], (color, t) =>
     `<span class="swatch ring${t === "no_reserved" ? " none" : ""}" style="border-color:${color}"></span>`);
 
   const national = {}; // totali in Italia, da /v1/stats
-  // Oggetti di ogni categoria nella vista (prima dei filtri).
-  function updateLegendCounts(tally, total) {
+  // Oggetti di ogni categoria nella vista (prima dei filtri). I singoli posti contano solo
+  // tra i posti riservati e i controlli, che valgono anche per loro.
+  function updateLegendCounts(tally, lots, spaces) {
     for (const key of ALL_KEYS) {
+      const total = /^[rp]:/.test(key) ? lots + spaces : lots;
       const n = tally[key] || 0;
       const el = legendItems[key].querySelector(".lg-n");
       el.textContent = total ? num(n) : "";
@@ -373,10 +380,10 @@
   const markers = new Map(); // firma dell'aggregato -> marker HTML
   let hoverPopup = null;
   const STATE = { problems: "yes", notes: "note" };
-  // "tipo|riservati|veicolo|esito dei controlli".
+  // "tipo|riservati|veicolo|esito dei controlli", e "|spaces" per i parcheggi con i posti disegnati.
   const parseCombo = (key) => {
-    const [kind, list, vehicle, state] = key.split("|");
-    return { kind, reserved: list ? list.split(",") : [], vehicle, state: STATE[state] || "no" };
+    const [kind, list, vehicle, state, spaces] = key.split("|");
+    return { kind, reserved: list ? list.split(",") : [], vehicle, state: STATE[state] || "no", spaces: !!spaces };
   };
 
   let listed = [], onlyClusters = false; // oggetti singoli visibili, per l'elenco
@@ -386,11 +393,12 @@
     listed = [];
     const counts = {};
     const [w, s, e, n] = map.getBounds().toArray().flat();
-    let total = 0;
+    let lots = 0, spaces = 0; // parcheggi e altri elementi, singoli posti
     const tally = (o, k) => {
-      total += k;
-      const reserved = o.reserved.length ? o.reserved : ["no_reserved"];
-      for (const key of ["p:" + o.state, ...(EQUIP[o.kind] ? ["e:" + o.kind] : ["v:" + o.vehicle, "k:" + o.kind, ...reserved.map((r) => "r:" + r)])])
+      const space = o.kind === "space", reserved = o.reserved.length ? o.reserved : ["no_reserved"];
+      if (space) spaces += k; else lots += k;
+      for (const key of ["p:" + o.state, ...(EQUIP[o.kind] ? ["e:" + o.kind] : reserved.map((r) => "r:" + r)),
+        ...(EQUIP[o.kind] || space ? [] : ["v:" + o.vehicle, "k:" + o.kind]), ...(o.spaces ? ["k:space"] : [])])
         counts[key] = (counts[key] || 0) + k;
     };
     for (const [z, x, y] of visibleTiles()) {
@@ -407,7 +415,7 @@
         }
         if (seen.has(p.id)) continue;
         seen.add(p.id);
-        const o = { vehicle: p.vehicle, kind: p.kind, reserved: p.reserved, capacity: p.capacity, state: p.flags ? "yes" : p.notes ? "note" : "no" };
+        const o = { vehicle: p.vehicle, kind: p.kind, reserved: p.reserved, capacity: p.capacity, spaces: !!p.has_spaces, state: p.flags ? "yes" : p.notes ? "note" : "no" };
         if (inView) tally(o, 1);
         if (!passes(o)) continue;
         if (inView) listed.push({ id: p.id, at: [lon, lat], ...o });
@@ -422,7 +430,7 @@
     map.getSource("areas")?.setData({ type: "FeatureCollection", features: areas });
     map.getSource("parkings")?.setData({ type: "FeatureCollection", features: points }); // gli aggregati non aspettano la mappa di base
     renderClusters(clusters);
-    updateLegendCounts(counts, total);
+    updateLegendCounts(counts, lots, spaces);
     onlyClusters = clusters.length > 0 && !listed.length;
     UI.refreshObjects();
     if (clusters.length || (points.length + areas.length && map.getSource("parkings"))) UI.drawn();
@@ -451,13 +459,15 @@
   // Unisce gli aggregati che sullo schermo si sovrapporrebbero, così la mappa
   // resta leggibile a qualsiasi zoom (anche tra tile diverse).
   function mergeOnScreen(clusters) {
-    const items = [];
+    const items = [], drawnOnly = onlySpaces();
     for (const f of clusters) {
       const vehicles = {}, kinds = {}, equipment = {}, reserved = {}, states = {};
-      let total = 0;
+      let total = 0, spaces = 0;
       for (const [key, n] of Object.entries(f.properties.counts)) {
         const o = parseCombo(key);
-        if (!passes(o)) continue;
+        // Un posto disegnato non è un parcheggio in più.
+        if (o.kind === "space" || !passes(drawnOnly && o.spaces ? { ...o, kind: "space" } : o)) continue;
+        if (o.spaces && enabled.has("k:space")) spaces += n;
         const own = EQUIP[o.kind] ? equipment : kinds;
         own[o.kind] = (own[o.kind] || 0) + n;
         if (own === kinds) vehicles[o.vehicle] = (vehicles[o.vehicle] || 0) + n;
@@ -468,7 +478,7 @@
       if (!total) continue;
       const [lon, lat] = f.geometry.coordinates;
       const pt = map.project([lon, lat]);
-      items.push({ lon, lat, x: pt.x, y: pt.y, vehicles, kinds, equipment, reserved, states, total });
+      items.push({ lon, lat, x: pt.x, y: pt.y, vehicles, kinds, equipment, reserved, states, spaces, total });
     }
     items.sort((a, b) => b.total - a.total);
     const kept = [];
@@ -484,6 +494,7 @@
       add(host.equipment, it.equipment);
       add(host.reserved, it.reserved);
       add(host.states, it.states);
+      host.spaces += it.spaces;
       host.total = sum;
     }
     return kept;
@@ -493,7 +504,7 @@
     const keep = new Set();
     for (const c of mergeOnScreen(clusters)) {
       const center = [c.lon, c.lat];
-      const sig = `${c.lon.toFixed(5)},${c.lat.toFixed(5)}|${JSON.stringify([c.vehicles, c.kinds, c.equipment, c.reserved, c.states])}`;
+      const sig = `${c.lon.toFixed(5)},${c.lat.toFixed(5)}|${JSON.stringify([c.vehicles, c.kinds, c.equipment, c.reserved, c.states, c.spaces])}`;
       keep.add(sig);
       if (markers.has(sig)) continue;
       const el = pieElement(c);
@@ -522,7 +533,7 @@
   }
 
   // Grafico ad anelli concentrici con il totale al centro: esterno = capienza e altri elementi,
-  // centrale = quota degli oggetti con ciascuna categoria di posti riservati,
+  // centrale = quota degli oggetti con i singoli posti disegnati e con ciascuna categoria di posti riservati,
   // interno = quota degli oggetti con problemi o solo su un nodo. Le misure sono quelle degli altri siti.
   function ring(r, outer, inner, parts, total) {
     let angle = -Math.PI / 2, out = "";
@@ -545,7 +556,7 @@
     const r = pieRadius(c.total);
     const r1 = r * 0.74, r2 = r * 0.56, r3 = r * 0.47; // limiti degli anelli
     const track = (outer, inner) => `<circle cx="${r}" cy="${r}" r="${(outer + inner) / 2}" class="track" stroke-width="${outer - inner}"/>`;
-    const sum = sumOf(c.reserved);
+    const sum = c.spaces + sumOf(c.reserved);
     const size = r * 2;
     const el = document.createElement("button");
     el.type = "button";
@@ -553,14 +564,14 @@
     el.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
       <circle cx="${r}" cy="${r}" r="${r}" class="bg"/>
       ${ring(r, r, r1 + 1, [...KINDS.map(([t, color]) => [color, c.kinds[t] || 0]), [EQUIPMENT_COLOR, sumOf(c.equipment)]], c.total)}
-      ${ring(r, r1, r2 + 1, RESERVED.map(([t, color]) => [color, c.reserved[t] || 0]), Math.max(c.total, sum))}
+      ${ring(r, r1, r2 + 1, [[SPACES[1], c.spaces], ...RESERVED.map(([t, color]) => [color, c.reserved[t] || 0])], Math.max(c.total, sum))}
       ${track(r2, r3)}${ring(r, r2, r3, [[PROBLEM_COLOR, c.states.yes || 0], [NOTE_COLOR, c.states.note || 0]], c.total)}
       <text x="50%" y="50%" text-anchor="middle" dominant-baseline="central" font-size="${Math.max(10, Math.round(r3 * 0.68))}">${num(c.total)}</text></svg>`;
     return el;
   }
 
   // Lo stesso contenuto in una frase, per chi usa la tastiera o un lettore di schermo.
-  const pieLabel = (c) => `${num(c.total)} tra parcheggi, posti singoli e altri elementi, ${num(c.kinds.none || 0)} parcheggi senza capienza, ${
+  const pieLabel = (c) => `${num(c.total)} tra parcheggi e altri elementi, ${num(c.kinds.none || 0)} parcheggi senza capienza, ${num(c.spaces)} con i posti disegnati, ${
     num(c.states.yes || 0)} oggetti con problemi: ingrandisci`;
 
   function pieDetails(c) {
@@ -572,10 +583,10 @@
     const groups = [
       rows(VEHICLES, c.vehicles, glyph),
       ringRows("Anello Esterno", rows(KINDS, c.kinds, dot) + (others ? row(dot(EQUIPMENT_COLOR), "Altri Elementi", others) : "")),
-      ringRows("Anello Medio", rows(RESERVED, c.reserved, (color) => `<span class="sw ring" style="border-color:${color}"></span>`)),
+      ringRows("Anello Medio", (c.spaces ? row(dot(SPACES[1]), SPACES[2], c.spaces) : "") + rows(RESERVED, c.reserved, (color) => `<span class="sw ring" style="border-color:${color}"></span>`)),
       ringRows("Anello Interno", (yes ? row(dot(PROBLEM_COLOR), "Con Problemi", yes) : "") + (note ? row(dot(NOTE_COLOR), "Solo un Nodo", note) : "")),
     ];
-    return `<div class="pie-details"><b>${num(c.total)} tra parcheggi, posti e altri elementi</b>
+    return `<div class="pie-details"><b>${num(c.total)} tra parcheggi e altri elementi</b>
       <table>${groups.join("")}</table>
       <div class="hint">Clic per ingrandire</div></div>`;
   }
@@ -742,15 +753,16 @@
   async function loadStats() {
     try {
       const s = await (await fetch(`${API}/v1/stats`)).json();
-      const total = { v: s.vehicles && ((t) => s.vehicles[t].total + (t === "car" ? s.kinds.space : 0)), k: (t) => s.kinds[t],
+      const total = { v: s.vehicles && ((t) => s.vehicles[t].total),
+                      k: (t) => (t === "space" ? Object.values(s.vehicles || {}).reduce((a, v) => a + (v.with_spaces || 0), 0) : s.kinds[t]),
                       r: (t) => s.reserved[t], e: (t) => s.kinds[t], p: (t) => ({ yes: s.problems, note: s.notes, no: s.total - s.problems - (s.notes || 0) })[t] };
       for (const key of ALL_KEYS) national[key] = total[key[0]]?.(key.slice(2));
       render();
       const { car, bicycle, motorcycle } = s.vehicles || {};
       document.getElementById("totals").innerHTML = car?.total ? `In Italia ci sono <b>${num(car.total)}</b> parcheggi per auto,
         <b>${PCT.format(car.with_capacity / car.total)}</b> con la capienza (<b>${num(car.capacity)}</b> posti in tutto),
-        <b>${num(bicycle.total)}</b> per biciclette e <b>${num(motorcycle.total)}</b> per moto.${s.kinds.payment ? ` Ci sono anche
-        <b>${num(s.kinds.space)}</b> posti singoli e <b>${num(s.kinds.payment)}</b> tra parcometri e casse.` : ""}` : "";
+        <b>${num(bicycle.total)}</b> per biciclette e <b>${num(motorcycle.total)}</b> per moto.${car.with_spaces ? ` <b>${num(car.with_spaces)}</b> parcheggi per auto
+        hanno i singoli posti disegnati al loro interno.` : ""}${s.kinds.payment ? ` Ci sono anche <b>${num(s.kinds.payment)}</b> tra parcometri e casse.` : ""}` : "";
     } catch (err) { /* i totali sono facoltativi */ }
   }
 

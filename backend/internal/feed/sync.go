@@ -99,24 +99,29 @@ func spacesInside(t parking.Reserved) string {
 		WHERE s.kind = %d AND (%[2]d = 0 OR s.reserved & %[2]d <> 0) AND ST_Intersects(p.shape, s.geom))`, parking.KindSpace, t)
 }
 
-// flagsSQL computes the flags of the objects listed in the table `dirty`, and
-// whether they are on the map.
+// hasSpaces reports whether p is a parking with single spaces mapped in its area.
+var hasSpaces = fmt.Sprintf(`%s AND %s AND EXISTS (SELECT 1 FROM parking s WHERE s.kind = %d AND ST_Intersects(p.shape, s.geom))`,
+	isLot, isArea, parking.KindSpace)
+
+// flagsSQL computes the flags of the objects listed in the table `dirty`,
+// whether they are on the map and whether they have spaces mapped inside.
 var flagsSQL = func() string {
 	flags := "p.tag_flags"
 	for _, r := range rules {
 		flags += fmt.Sprintf("\n\t\t\t| CASE WHEN %s THEN %d ELSE 0 END", r.when, r.flag)
 	}
 	return fmt.Sprintf(`
-	UPDATE parking p SET flags = n.flags, shown = n.shown FROM (
+	UPDATE parking p SET flags = n.flags, shown = n.shown, has_spaces = n.has_spaces FROM (
 		SELECT p.osm_type, p.osm_id, %s AS flags,
 			CASE p.show
 				WHEN %d THEN EXISTS (SELECT 1 FROM parking a WHERE a.kind <= %d AND ST_DWithin(a.shape, p.shape, %g))
 				WHEN %d THEN NOT %s
-				ELSE true END AS shown
+				ELSE true END AS shown,
+			%s AS has_spaces
 		FROM parking p JOIN dirty USING (osm_type, osm_id)
 	) n
-	WHERE p.osm_type = n.osm_type AND p.osm_id = n.osm_id AND (p.flags, p.shown) <> (n.flags, n.shown)`,
-		flags, parking.NearParking, parking.KindSpace, nextTo, parking.WithoutParking, anyLot("ST_Intersects(a.shape, p.shape)"))
+	WHERE p.osm_type = n.osm_type AND p.osm_id = n.osm_id AND (p.flags, p.shown, p.has_spaces) <> (n.flags, n.shown, n.has_spaces)`,
+		flags, parking.NearParking, parking.KindSpace, nextTo, parking.WithoutParking, anyLot("ST_Intersects(a.shape, p.shape)"), hasSpaces)
 }()
 
 // Sync brings the tables `parking` and `facility` in line with the feed: only
@@ -160,7 +165,7 @@ func sync(ctx context.Context, cfg *config.Config, tx pgx.Tx) (bool, error) {
 	}
 	// `area` is where something changed, before and after; `dirty` the parkings to check.
 	if _, err := tx.Exec(ctx, `
-		CREATE TEMP TABLE read (osm_type char(1), osm_id bigint) ON COMMIT DROP;
+		CREATE TEMP TABLE read (osm_type char(1), osm_id bigint, PRIMARY KEY (osm_type, osm_id)) ON COMMIT DROP;
 		CREATE TEMP TABLE put (osm_type char(1), osm_id bigint, vehicle smallint, kind smallint, reserved smallint, capacity integer,
 			disabled integer, level smallint, show smallint, checks smallint, tag_flags integer) ON COMMIT DROP;
 		CREATE TEMP TABLE put_facility (osm_type char(1), osm_id bigint, kind smallint) ON COMMIT DROP;

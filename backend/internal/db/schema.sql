@@ -40,6 +40,10 @@ ALTER TABLE parking
     ADD COLUMN IF NOT EXISTS show      smallint NOT NULL DEFAULT 0,    -- Show: when it is on the map
     ADD COLUMN IF NOT EXISTS shown     boolean  NOT NULL DEFAULT true; -- the answer
 
+-- Added in 1.3.
+ALTER TABLE parking
+    ADD COLUMN IF NOT EXISTS has_spaces boolean NOT NULL DEFAULT false; -- a parking with single spaces mapped inside
+
 -- What the checks look for near a parking: entrances, barriers, ticket
 -- machines, charging stations, streets with parking lanes. Kind 0 means
 -- nothing: the row only remembers that the object has been read.
