@@ -749,8 +749,8 @@
       const { car, bicycle, motorcycle } = s.vehicles || {};
       document.getElementById("totals").innerHTML = car?.total ? `In Italia ci sono <b>${num(car.total)}</b> parcheggi per auto,
         <b>${PCT.format(car.with_capacity / car.total)}</b> con la capienza (<b>${num(car.capacity)}</b> posti in tutto),
-        <b>${num(bicycle.total)}</b> per biciclette e <b>${num(motorcycle.total)}</b> per moto.${s.kinds.payment ? ` Ci sono anche
-        <b>${num(s.kinds.space)}</b> posti singoli e <b>${num(s.kinds.payment)}</b> tra parcometri e casse.` : ""}` : "";
+        <b>${num(bicycle.total)}</b> per biciclette e <b>${num(motorcycle.total)}</b> per moto.${car.with_spaces ? ` <b>${num(car.with_spaces)}</b> parcheggi per auto
+        hanno i singoli posti disegnati al loro interno.` : ""}${s.kinds.payment ? ` Ci sono anche <b>${num(s.kinds.payment)}</b> tra parcometri e casse.` : ""}` : "";
     } catch (err) { /* i totali sono facoltativi */ }
   }
 

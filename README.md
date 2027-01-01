@@ -132,7 +132,7 @@ All endpoints are read-only and return JSON, with ETag caching and gzip.
 | --- | --- |
 | `GET /v1/parkings?bbox=minLon,minLat,maxLon,maxLat` | Parkings as GeoJSON, or clusters on a grid when there are more than `limit`. Filters: `vehicles`, `kinds`, `reserved` (comma-separated), `problems` (`yes` or `no`). With `shapes=yes` also the polygons of the areas. |
 | `GET /v1/parkings/{id}` | One object (`n123`, `w123` or `r123`): all its tags, its shape, its problems, the number of spaces mapped inside, its last edit. |
-| `GET /v1/stats` | Number of objects per vehicle, kind, type of reserved space and problem, total capacity. |
+| `GET /v1/stats` | Number of objects per vehicle, kind, type of reserved space and problem, total capacity, number of parkings with single spaces mapped inside. |
 | `GET /v1/status` | State of the OSM feed, last refresh, errors. |
 | `GET /healthz` | 200 when the database answers. |
 

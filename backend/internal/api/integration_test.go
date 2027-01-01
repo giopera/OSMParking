@@ -230,6 +230,9 @@ func TestFeedToAPI(t *testing.T) {
 		return fmt.Sprintf(`; INSERT INTO osm_feeds.parking_osm (osm_type, osm_id, version, timestamp, tags, geom, point)
 			SELECT CASE ST_Dimension(g) WHEN 0 THEN 'n' ELSE 'w' END, %d, 1, '2026-01-01', '%s', g, ST_Centroid(g) FROM ST_GeomFromText('%s', 4326) g`, id, tags, wkt)
 	}
+	// Car parkings with single spaces inside after each of these, when there are any.
+	withSpaces := map[string]float64{"surface, too small, with a node inside": 1, "ticket machine at a free parking, more spaces than the capacity": 1,
+		"a smaller parking drawn over it, a space drawn too large, an open line": 1, "a relation with its polygon": 1}
 	const area = "POLYGON((9.5 45.5, 9.501 45.5, 9.501 45.501, 9.5 45.501, 9.5 45.5))" // about 78 x 111 m
 	for _, c := range []struct {
 		name, sql string
@@ -267,6 +270,10 @@ func TestFeedToAPI(t *testing.T) {
 	} {
 		if got := flags(c.sql); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+		_, s := get(t, h, "/v1/stats")
+		if got := s["vehicles"].(map[string]any)["car"].(map[string]any)["with_spaces"]; got != withSpaces[c.name] {
+			t.Errorf("%s: %v parkings with spaces inside, want %v", c.name, got, withSpaces[c.name])
 		}
 	}
 	_, one = get(t, h, "/v1/parkings/r60")

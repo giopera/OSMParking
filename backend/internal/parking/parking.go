@@ -86,9 +86,9 @@ const (
 	WithoutParking      // only when it does not touch a parking
 )
 
-// ModelVersion changes when the same tags give a different result, so that the
-// worker classifies everything again.
-const ModelVersion = 3
+// ModelVersion changes when the same data gives a different result, so that the
+// worker classifies and checks everything again.
+const ModelVersion = 4
 
 // Suffixes of capacity:<type> and values of parking_space=*, with the spelling
 // variants in use.

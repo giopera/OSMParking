@@ -31,7 +31,7 @@ import (
 )
 
 // Version of the API, reported by / and /v1/status.
-const Version = "1.2.0"
+const Version = "1.3.0"
 
 //go:embed openapi.json
 var openapiJSON []byte
@@ -521,7 +521,8 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	if cached(w, r, d.Generation) {
 		return
 	}
-	rows, err := s.pool.Query(ctx, `SELECT vehicle, kind, reserved, flags, count(*)::int, COALESCE(sum(capacity), 0)::bigint
+	rows, err := s.pool.Query(ctx, `SELECT vehicle, kind, reserved, flags, count(*)::int, COALESCE(sum(capacity), 0)::bigint,
+			count(*) FILTER (WHERE has_spaces)::int
 		FROM parking WHERE shown GROUP BY 1, 2, 3, 4`)
 	if err != nil {
 		fail(w, r, err)
@@ -531,6 +532,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		Total        int   `json:"total"`         // parkings, without the single spaces
 		WithCapacity int   `json:"with_capacity"` // those with capacity=*
 		Capacity     int64 `json:"capacity"`      // their spaces
+		WithSpaces   int   `json:"with_spaces"`   // those with single spaces mapped inside
 	}
 	kinds, reserved, flags, vehicles := map[string]int{}, map[string]int{}, map[string]int{}, map[string]*vehicleStats{}
 	for _, name := range parking.Kinds {
@@ -547,9 +549,9 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	}
 	var vehicle, kind, mask int16
 	var flag int32
-	var n, total, problems, notes int
+	var n, withSpaces, total, problems, notes int
 	var capacity int64
-	if _, err := pgx.ForEachRow(rows, []any{&vehicle, &kind, &mask, &flag, &n, &capacity}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&vehicle, &kind, &mask, &flag, &n, &capacity, &withSpaces}, func() error {
 		total += n
 		kinds[parking.Kind(kind).String()] += n
 		for _, name := range reservedList(parking.Reserved(mask)) {
@@ -570,6 +572,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 			v := vehicles[parking.Vehicle(vehicle).String()]
 			v.Total += n
 			v.Capacity += capacity
+			v.WithSpaces += withSpaces
 			if parking.Kind(kind) == parking.KindCapacity {
 				v.WithCapacity += n
 			}
