@@ -129,8 +129,8 @@ shown. When something changes, the objects around it are checked again.
 
 ## Open data of the towns
 
-The tab "Dati Aperti" has 25 datasets of 13 towns: bicycle racks, car parks, disabled and
-motorcycle spaces, ticket machines. They are listed in `internal/opendata/sources.go`, with
+The tab "Dati Aperti" has 51 datasets of 34 towns and a region: bicycle racks, car parks,
+disabled and motorcycle spaces, ticket machines. They are listed in `internal/opendata/sources.go`, with
 their licence. The worker reads each one once a day from the site of the publisher; two of
 Turin, published only as shapefiles in 7z archives, are in `internal/opendata/static/`.
 When a site does not answer, or its list is suddenly less than half as long, the last good
@@ -157,6 +157,9 @@ racks are close to each other. The distances were chosen by comparing the same d
 Only CC0 and IODL 2.0 datasets offer their number of spaces for OSM. CC BY 4.0 needs a
 [waiver](https://blog.openstreetmap.org/2017/03/17/use-of-cc-by-data/) from the publisher: for
 those the page only says where to look.
+
+The readers in `formats.go` and `shapefile.go` take GeoJSON, JSON, CSV (also in Windows' encoding)
+and zipped shapefiles. Lists with addresses only are left out: they cannot be put on the map.
 
 To add a dataset, add it to `sources.go` with a function that reads one row, and raise
 `Version` in `opendata.go` when rows already stored are read differently.

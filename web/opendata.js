@@ -236,9 +236,12 @@ window.OpenDataView = function (options) {
       ${list.map((d) => `<button type="button" class="lg-item" data-key="${esc(d.key)}"><span class="name">${esc(d.title)}</span><span class="lg-n">${percent(d)}%</span>
         <span class="tip">${num(d.found)} su ${num(d.total)} sono su OSM${d.counts.osm_only ? `, e ${num(d.counts.osm_only)} solo su OSM` : ""}. ${esc(d.publisher)}, ${esc(d.licence.name)}${d.as_of ? `, dati: ${esc(d.as_of)}` : ""}</span></button>`).join("")}</details>`).join("")
       || '<div class="muted pad">Gli elenchi si stanno ancora leggendo</div>';
-    document.getElementById("sources").innerHTML = `; dati aperti di ${[...new Map(loaded.map((d) => [d.publisher, d])).values()].map((p) =>
-      `${esc(p.publisher)} (${loaded.filter((d) => d.publisher === p.publisher).map((d) =>
-        `<a href="${esc(d.page)}" target="_blank" rel="noopener">${esc(d.title)}</a>, ${esc(d.licence.name)}`).join("; ")})`).join(", ")}`;
+    // Le licenze chiedono di citare ogni ente.
+    const sources = document.getElementById("sources");
+    sources.innerHTML = `<summary>Fonti dei dati aperti</summary><ul>${[...new Set(loaded.map((d) => d.publisher))].sort((a, b) => a.localeCompare(b, "it")).map((p) =>
+      `<li>${esc(p)}: ${loaded.filter((d) => d.publisher === p).map((d) =>
+        `<a href="${esc(d.page)}" target="_blank" rel="noopener">${esc(d.title)}</a> (${esc(d.licence.name)})`).join(", ")}</li>`).join("")}</ul>`;
+    sources.hidden = false;
     if (active()) { showCompleteness(); render(); }
   }
   lists.addEventListener("click", (e) => {
