@@ -54,6 +54,13 @@ func TestFormats(t *testing.T) {
 		t.Errorf("CSV with geometry: %+v", got)
 	}
 
+	// CSV with a point as text.
+	got = parse(t, "modena-disabili", "FID,GID,SHAPE,COD_VIA,NOME_VIA,CIVICO,ESPONENTE\n"+
+		"a.1,1,POINT (1650557.809 4952452.7056),4757,VIA MARIANNA SALTINI,,\na.2,2,POINT (1650629.7666 4952570.8859),1017,VIA FERRUCCIO CAMBI,120,A  \na.3,3,POINT (1 1),1017,VIA FERRUCCIO CAMBI,1,\n")
+	if len(got) != 2 || got[0].X != 1650557.809 || got[0].Y != 4952452.7056 || got[1].Ref != "2" || got[1].Address != "Via Ferruccio Cambi, 120a" {
+		t.Errorf("CSV with a point: %+v", got)
+	}
+
 	// Socrata.
 	got = parse(t, "bergamo-rastrelliere", `[{"id_ras": "1", "stalli": "8", "stato_uso": "1 - buono", "longitude": "9.63968", "latitude": "45.66548"}]`)
 	if p := got[0]; p.Ref != "1" || p.Capacity != 8 || !reflect.DeepEqual(p.Facts, [][2]string{{"Stato", "buono"}}) {

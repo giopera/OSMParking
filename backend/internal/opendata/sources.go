@@ -245,6 +245,15 @@ var Sources = []Source{
 			return at(Place{Ref: r.str("id_stallo"), Capacity: 1}, r, "longitudine", "latitudine",
 				!strings.Contains(note, "revocat") && !strings.Contains(note, "abrogat") && !strings.Contains(note, "personalizzato"))
 		})},
+	{Key: "modena-disabili", Title: "Posti per Disabili", Town: "Modena", Publisher: "Comune di Modena", Kind: Disabled, AsOf: "2024",
+		URL: "https://geonext.comune.modena.it/geoservernext/Modena/Parcheggi_disabili_-_visualizzazione_open_data_preview/wfs?service=WFS&version=1.3.0" +
+			"&request=GetFeature&typename=Modena_public:Parcheggi_disabili_-_visualizzazione_open_data_preview&outputformat=csv",
+		Page: national + "43391cac-f4b7-4687-9170-da6379eb52b9", Licence: ccby, SRID: 3003,
+		parse: table(func(r row) (Place, bool) {
+			p := Place{Ref: r.str("gid"), Capacity: 1, Address: address(r.str("nome_via"), r.str("civico")+strings.ToLower(r.str("esponente")))}
+			_, err := fmt.Sscanf(r.str("shape"), "POINT (%g %g)", &p.X, &p.Y)
+			return p, err == nil // the unknown ones are at 1 1, which is not plausible
+		})},
 	{Key: "ferrara-disabili", Title: "Posti per Disabili", Town: "Ferrara", Publisher: "Comune di Ferrara", Kind: Disabled,
 		URL:  wfs("Aree_di_sosta_disabili_generiche_attive_preview", "Ferrara_public"),
 		Page: "https://dati.comune.fe.it/dataset/aree-di-sosta-disabili-generiche-attive", Licence: ccby, SRID: 3003,
