@@ -27,7 +27,8 @@ jobs:
       - name: Version asset URLs
         run: |
           v="${GITHUB_SHA::8}"
-          sed -i -e "s#\"app.js\"#\"app.js?v=$v\"#" -e "s#\"config.js\"#\"config.js?v=$v\"#" \
+          sed -i -e "s#\"app.js\"#\"app.js?v=$v\"#" -e "s#\"map.js\"#\"map.js?v=$v\"#" -e "s#\"opendata.js\"#\"opendata.js?v=$v\"#" \
+                 -e "s#\"config.js\"#\"config.js?v=$v\"#" \
                  -e "s#\"style.css\"#\"style.css?v=$v\"#" -e "s#\"ui.css\"#\"ui.css?v=$v\"#" \
                  -e "s#\"ui.js\"#\"ui.js?v=$v\"#" web/index.html
           grep -n "?v=" web/index.html

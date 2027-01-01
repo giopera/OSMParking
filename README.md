@@ -6,7 +6,8 @@ A map of the car, bicycle, motorcycle and scooter parkings of Italy in
 **OpenStreetMap**, with their capacity and their reserved spaces (disabled,
 parents, charging, women, men, emergency), and of what belongs to them: single
 spaces, ticket machines, entrances, gates. It shows where the capacity is
-missing and what looks wrong, so that it can be fixed.
+missing and what looks wrong, so that it can be fixed. A separate tab, "Dati
+Aperti", compares it with the parking places published by the towns.
 
 Same design as its sisters [CSCS](https://github.com/giopera/pun-viewer)
 (charging stations) and [FSCS](https://github.com/giopera/fuel-viewer) (fuel):
@@ -126,6 +127,40 @@ for this feed.
 For these checks the feed also has the streets with parking lanes; they are not
 shown. When something changes, the objects around it are checked again.
 
+## Open data of the towns
+
+The tab "Dati Aperti" has 25 datasets of 13 towns: bicycle racks, car parks, disabled and
+motorcycle spaces, ticket machines. They are listed in `internal/opendata/sources.go`, with
+their licence. The worker reads each one once a day from the site of the publisher; two of
+Turin, published only as shapefiles in 7z archives, are in `internal/opendata/static/`.
+When a site does not answer, or its list is suddenly less than half as long, the last good
+list stays and `/v1/status` names it in `datasets_failed`.
+
+**Match** (outer ring of the clusters)
+
+| `match` | Meaning |
+| --- | --- |
+| `near` | An OSM object of the same type within 15 m (20 m for car parks) |
+| `probable` | The same within 30 m (racks 40 m, car parks 50 m) |
+| `shared` | One OSM object for several places of the dataset |
+| `partial` | The parking is on OSM without `capacity:disabled`, or only its entrance is |
+| `missing` | Nothing on OSM |
+| `osm_only` | On OSM within 250 m of the places of a dataset that should be complete, but not in it |
+
+**Number of spaces** (middle ring): `ok`, `missing` on OSM, `conflict` (more than 10% apart) or
+`none` (nothing to compare). Neighbouring places or objects that belong together are added up.
+
+There are no common ids, so the match is only by type and distance: `near` can be wrong where
+racks are close to each other. The distances were chosen by comparing the same datasets moved
+150 m away, which shows how many places match by chance.
+
+Only CC0 and IODL 2.0 datasets offer their number of spaces for OSM. CC BY 4.0 needs a
+[waiver](https://blog.openstreetmap.org/2017/03/17/use-of-cc-by-data/) from the publisher: for
+those the page only says where to look.
+
+To add a dataset, add it to `sources.go` with a function that reads one row, and raise
+`Version` in `opendata.go` when rows already stored are read differently.
+
 ## API
 
 All endpoints are read-only and return JSON, with ETag caching and gzip.
@@ -135,6 +170,9 @@ All endpoints are read-only and return JSON, with ETag caching and gzip.
 | --- | --- |
 | `GET /v1/parkings?bbox=minLon,minLat,maxLon,maxLat` | Parkings as GeoJSON, or clusters on a grid when there are more than `limit`. Filters: `vehicles`, `kinds`, `reserved` (comma-separated), `problems` (`yes` or `no`). With `shapes=yes` also the polygons of the areas. |
 | `GET /v1/parkings/{id}` | One object (`n123`, `w123` or `r123`): all its tags, its shape, its problems, the number of spaces mapped inside, its last edit. |
+| `GET /v1/places?bbox=minLon,minLat,maxLon,maxLat` | Places of the open datasets with `match` and `spaces`, or clusters. Filter: `kinds` (`bicycle`, `car`, `disabled`, `motorcycle`, `meter`). |
+| `GET /v1/places/{id}` | One place (`bologna-rastrelliere:225`), its dataset and the OSM object found for it. |
+| `GET /v1/datasets` | The datasets with publisher, licence and how many places are on OSM. |
 | `GET /v1/stats` | Number of objects per vehicle, kind, type of reserved space and problem, total capacity, number of parkings with single spaces mapped inside. |
 | `GET /v1/status` | State of the OSM feed, last refresh, errors. |
 | `GET /healthz` | 200 when the database answers. |
@@ -191,7 +229,7 @@ serving the last complete data.
 published by the `web panel` workflow: in the repository settings, Pages →
 Source must be **GitHub Actions**.
 
-The address keeps the open parking (`?r=w123`), so a link opens the same details.
+The address keeps the open parking or place (`?r=w123`) and the tab (`?vista=dati`), so a link opens the same details.
 
 Set the API URL and the MapTiler key in `web/config.js` (when MapTiler refuses
 the key, the official OSM vector tiles are used). To test locally:
@@ -219,6 +257,8 @@ go build ./cmd/parking
 | `cmd/parking` | Command line |
 | `internal/parking` | Classification of the tags (`parking.go`), problems (`checks.go`) |
 | `internal/feed` | The updater's feed, the refresh of the tables and the checks around each parking (`sync.go`) |
+| `internal/opendata` | The open datasets: where they are and how to read them |
+| `internal/compare` | Daily reading of the datasets, comparison with OSM |
 | `internal/worker` | Job loop |
 | `internal/api` | HTTP API |
 | `internal/db` | Pool, schema (`schema.sql`), checkpoints |
@@ -227,4 +267,5 @@ go build ./cmd/parking
 
 - Code: see `LICENSE` (GPL-3.0).
 - OpenStreetMap data © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright).
+- Open data of the towns: see `internal/opendata/sources.go`; the page names each publisher and licence.
 - Basemap: MapTiler, or the OSM vector tiles with the CC0 "colorful" style in `web/basemap/`.

@@ -1,10 +1,12 @@
 /* Parcheggi per auto, biciclette e moto di OpenStreetMap in Italia: capienza, singoli
-   posti, parcometri, ingressi e possibili problemi di mappatura.
+   posti, parcometri, ingressi e possibili problemi di mappatura. La scheda "Dati Aperti"
+   è in opendata.js, ciò che le due hanno in comune in map.js.
    Plain JS + MapLibre, nessun passaggio di build. */
 (function () {
   "use strict";
 
   const { esc, num, HOVER, flash } = UI; // interfaccia comune (ui.js)
+  const { PCT, glyph, sumOf } = ParkingMap;
 
   const cfg = window.PARKING_CONFIG;
   const params = new URLSearchParams(location.search);
@@ -88,7 +90,6 @@
   const EQUIP = Object.fromEntries(EQUIPMENT.map(([t, paths, name, desc, one]) => [t, { paths, color: EQUIPMENT_COLOR, name, desc, one }]));
   const RES = Object.fromEntries(RESERVED.map(([t, color, name, desc]) => [t, { color, name, desc }]));
   const OSM_TYPE = { n: "node", w: "way", r: "relation" };
-  const PCT = new Intl.NumberFormat("it-IT", { style: "percent", maximumFractionDigits: 1 });
   const DATE_FMT = new Intl.DateTimeFormat("it-IT", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Rome" });
   const fmtDate = (iso) => (iso && !isNaN(new Date(iso)) ? DATE_FMT.format(new Date(iso)) : "n/d");
   function readJSON(key) { try { return JSON.parse(localStorage.getItem(key)); } catch (err) { return null; } }
@@ -116,7 +117,7 @@
   const legendItems = {};
   const ACT = new Set(["k:none", "p:yes"]); // categorie su cui c'è da lavorare: in evidenza
   function legendGroup(title, options, prefix, items, swatch) {
-    const group = UI.legendGroup(title, options);
+    const group = UI.legendGroup(title, { ...options, parent: document.getElementById("legend-osm") });
     for (const [t, color, name, desc] of items) {
       const key = prefix + t;
       const btn = document.createElement("button");
@@ -144,8 +145,6 @@
     render();
   }
   const updateFilteredBadge = () => UI.setFiltered(!ALL_KEYS.every((k) => enabled.has(k)), showAll);
-  updateFilteredBadge();
-  const glyph = (paths) => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`;
   legendGroup("Veicolo", { scope: "nella vista" }, "v:", VEHICLES, (paths) => `<span class="glyph">${glyph(paths)}</span>`);
   legendGroup("Capienza", { ring: "Anello Esterno" }, "k:", KINDS, (color) => `<span class="swatch" style="background:${color}"></span>`);
   legendGroup("Posti Singoli", { ring: "Anello Medio" }, "k:", [SPACES], (color) => `<span class="swatch" style="background:${color}"></span>`);
@@ -181,53 +180,18 @@
   // capienza) con il disegno del veicolo, e attorno un anello con un tratto per ogni
   // categoria di posti riservati. Un punto arancione segnala un problema.
   // Le immagini si disegnano quando servono: "pk|veicolo|tipo|riservati|problemi".
-  const RATIO = 3, SIZE = 34;
   const iconKey = (o) => `pk|${o.vehicle}|${o.kind}|${o.reserved.join(",")}|${o.state === "yes" ? 1 : ""}`;
   const iconScale = (o) => (EQUIP[o.kind] ? 0.8 : o.capacity >= 100 ? 1.2 : o.capacity >= 50 ? 1.08 : 0.96);
-  // I disegni della legenda come forme per il canvas: [forma, spessore].
-  const SHAPES = Object.fromEntries([...VEHICLES, ...EQUIPMENT].map(([t, paths]) => {
-    const svg = new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg">${paths}</svg>`, "image/svg+xml").documentElement;
-    return [t, [...svg.children].map((el) => {
-      const path = new Path2D(el.getAttribute("d") || undefined), n = (a) => +el.getAttribute(a);
-      if (el.tagName === "circle") path.arc(n("cx"), n("cy"), n("r"), 0, 2 * Math.PI);
-      return [path, n("stroke-width") || 2];
-    })];
-  }));
-
+  const SHAPES = Object.fromEntries([...VEHICLES, ...EQUIPMENT].map(([t, paths]) => [t, ParkingMap.shapesOf(paths)]));
   function drawIcon(key) {
-    const [, vehicle, kind, list, problems] = key.split("|");
+    const [, vehicle, kind, list, problems] = key.split("|"), square = !!EQUIP[kind];
     const reserved = list ? list.split(",") : [];
-    const c = document.createElement("canvas");
-    c.width = c.height = SIZE * RATIO;
-    const g = c.getContext("2d");
-    g.scale(RATIO, RATIO);
-    const m = SIZE / 2, r = 10.5, ring = 3;
-    const disc = (x, y, radius, color) => { g.beginPath(); g.arc(x, y, radius, 0, 2 * Math.PI); g.fillStyle = color; g.fill(); };
-    g.shadowColor = "rgba(16,24,40,.35)"; g.shadowBlur = 2 * RATIO; g.shadowOffsetY = 0.5 * RATIO;
-    const square = (radius, corner, color) => { g.beginPath(); g.roundRect(m - radius, m - radius, 2 * radius, 2 * radius, corner); g.fillStyle = color; g.fill(); };
-    if (EQUIP[kind]) square(r + 1.5, 6, "#fff"); else disc(m, m, reserved.length ? r + ring + 1.5 : r + 1.5, "#fff");
-    g.shadowColor = "transparent";
-    if (EQUIP[kind]) square(r, 4.5, EQUIPMENT_COLOR); else disc(m, m, r, KIND[kind].color);
-    g.lineWidth = ring;
-    reserved.forEach((name, i) => {
-      const a = (k) => -Math.PI / 2 + (k * 2 * Math.PI) / reserved.length;
-      g.beginPath(); g.arc(m, m, r + ring / 2, a(i), a(i + 1)); g.strokeStyle = RES[name].color; g.stroke();
-    });
-    const k = 14 / 24;
-    g.save();
-    g.translate(m - 12 * k, m - 12 * k); g.scale(k, k);
-    g.strokeStyle = "#fff"; g.lineCap = g.lineJoin = "round";
-    for (const [path, width] of SHAPES[EQUIP[kind] ? kind : vehicle]) { g.lineWidth = width; g.stroke(path); }
-    g.restore();
-    if (problems) {
-      const d = EQUIP[kind] ? r - 1 : (reserved.length ? r + ring : r) * Math.SQRT1_2;
-      disc(m + d, m - d, 4.6, "#fff");
-      disc(m + d, m - d, 3.4, PROBLEM_COLOR);
-    }
-    return g.getImageData(0, 0, c.width, c.height);
+    return ParkingMap.drawSymbol({ square, color: square ? EQUIPMENT_COLOR : KIND[kind].color, shapes: SHAPES[square ? kind : vehicle],
+      arcs: reserved.map((name, i) => [RES[name].color, i / reserved.length, (i + 1) / reserved.length]),
+      badge: problems && ((g, disc, x, y) => { disc(x, y, 4.6, "#fff"); disc(x, y, 3.4, PROBLEM_COLOR); }) });
   }
   map.on("styleimagemissing", (e) => {
-    if (e.id.startsWith("pk|") && !map.hasImage(e.id)) map.addImage(e.id, drawIcon(e.id), { pixelRatio: RATIO });
+    if (e.id.startsWith("pk|") && !map.hasImage(e.id)) map.addImage(e.id, drawIcon(e.id), { pixelRatio: ParkingMap.RATIO });
   });
 
   // ---------------------------------------------------------------- livelli
@@ -264,7 +228,7 @@
   // Al clic vince ciò che sta sopra; il parcheggio risponde in tutta la sua area.
   const CLICKABLE = ["parkings", "space-points", "spaces", "lots"];
   function hit({ x, y }, around = 0) {
-    const layers = CLICKABLE.filter((id) => map.getLayer(id));
+    const layers = (mode === "osm" ? CLICKABLE : openData.CLICKABLE).filter((id) => map.getLayer(id));
     const found = layers.length ? map.queryRenderedFeatures([[x - around, y - around], [x + around, y + around]], { layers }) : [];
     return layers.map((id) => found.find((f) => f.layer.id === id)).find(Boolean);
   }
@@ -272,113 +236,22 @@
   map.on("click", (e) => {
     let f = hit(e.point);
     if (!f || f.layer.id === "lots") f = hit(e.point, HOVER.matches ? 2 : 8) || f; // i posti sono piccoli, specie con il dito
-    if (f) openPopup(f.properties.id, UI.pointOf(f));
+    if (f) (mode === "osm" ? openPopup : openData.open)(f.properties.id, UI.pointOf(f));
   });
   map.once("style.load", openFromAddress);
   map.on("moveend", () => {
     const c = map.getCenter();
     localStorage.setItem("pk-view", JSON.stringify({ center: [c.lng, c.lat], zoom: map.getZoom() }));
-    update();
+    updateView();
   });
 
   // ---------------------------------------------------------------- dati per tile
-  // La vista è divisa in tile (schema web mercator). Ogni tile viene scaricata
-  // una sola volta e tenuta in cache: spostando la mappa si scaricano solo le
-  // aree mancanti. Se una tile a zoom più basso contiene già tutti i punti
-  // (non aggregati), viene riusata per gli zoom più alti senza nuove richieste.
-  const MIN_TZ = 3, MAX_TZ = 15;
-  const POINTS_FROM_TZ = 13; // sotto questo zoom si mostrano sempre aggregati
-  const SHAPES_FROM_TZ = 15; // da questo zoom si scaricano anche le aree
-  const TILE_LIMIT = 4000;   // anche da vicino, oltre questa soglia l'API aggrega
-  const GRID = 4;            // celle di aggregazione per lato di tile
-  const CACHE_MAX = 600;
-  const cache = new Map();   // "z/x/y" -> {clustered, features}
-  const pending = new Set();
-  let generation = null;
-
-  const lon2x = (lon, z) => Math.floor(((lon + 180) / 360) * 2 ** z);
-  const lat2y = (lat, z) => {
-    const r = (Math.max(-85, Math.min(85, lat)) * Math.PI) / 180;
-    return Math.floor(((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * 2 ** z);
-  };
-  const x2lon = (x, z) => (x / 2 ** z) * 360 - 180;
-  const y2lat = (y, z) => (Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / 2 ** z))) * 180) / Math.PI;
-  const tileBbox = (z, x, y) => [x2lon(x, z), y2lat(y + 1, z), x2lon(x + 1, z), y2lat(y, z)];
-
-  function visibleTiles() {
-    const z = Math.max(MIN_TZ, Math.min(MAX_TZ, Math.floor(map.getZoom())));
-    const b = map.getBounds();
-    const x0 = lon2x(Math.max(-180, b.getWest()), z), x1 = lon2x(Math.min(179.999, b.getEast()), z);
-    const y0 = lat2y(b.getNorth(), z), y1 = lat2y(b.getSouth(), z);
-    const tiles = [];
-    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) tiles.push([z, x, y]);
-    return tiles;
-  }
-
-  // Tile in cache per questa posizione: la tile stessa o un antenato con tutti i punti.
-  function cached(z, x, y) {
-    const own = cache.get(`${z}/${x}/${y}`);
-    if (own) return own;
-    for (let dz = 1; z - dz >= MIN_TZ; dz++) {
-      const anc = cache.get(`${z - dz}/${x >> dz}/${y >> dz}`);
-      if (anc && !anc.clustered) return anc;
-    }
-    return null;
-  }
-
-  // Alla tile basta un antenato con tutti i punti, ma da vicino servono anche le aree.
-  const complete = (z, x, y) => (z >= SHAPES_FROM_TZ ? cache.has(`${z}/${x}/${y}`) : !!cached(z, x, y));
-
-  function remember(key, value) {
-    cache.delete(key);
-    cache.set(key, value);
-    while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
-  }
-
-  async function fetchTile(z, x, y) {
-    const key = `${z}/${x}/${y}`;
-    if (pending.has(key)) return;
-    pending.add(key);
-    try {
-      const q = new URLSearchParams({ bbox: tileBbox(z, x, y).map((v) => v.toFixed(6)).join(","),
-                                      limit: String(z >= POINTS_FROM_TZ ? TILE_LIMIT : 1), grid: String(GRID),
-                                      ...(z >= SHAPES_FROM_TZ && { shapes: "yes" }) });
-      const fc = await UI.getJSON(`${API}/v1/parkings?${q}`);
-      if (generation !== null && fc.generation !== generation) cache.clear(); // nuovi dati sul server
-      generation = fc.generation;
-      remember(key, { clustered: !!fc.clustered, features: fc.features });
-    } catch (err) {
-      console.error(key, err);
-      failure = err;
-    } finally {
-      pending.delete(key);
-    }
-  }
-
-  let loads = 0, failure = null;
-  async function update() {
-    const missing = visibleTiles().filter(([z, x, y]) => !complete(z, x, y));
-    render();
-    if (!missing.length) return;
-    const loading = document.getElementById("loading");
-    loading.hidden = false;
-    if (loads++ === 0) failure = null;
-    // Al massimo 6 richieste in parallelo.
-    await Promise.all(Array.from({ length: Math.min(6, missing.length) }, async () => {
-      while (missing.length) {
-        await fetchTile(...missing.shift());
-        render();
-      }
-    }));
-    if (--loads > 0) return;
-    loading.hidden = true;
-    // Senza questo avviso una mappa vuota sembrerebbe un posto senza parcheggi.
-    UI.dataError(failure, () => { update(); loadStatus(); loadStats(); });
-  }
+  const POINTS_FROM_TZ = 13;
+  const data = ParkingMap.tiles(map, { url: `${API}/v1/parkings`, pointsFrom: POINTS_FROM_TZ, shapesFrom: 15, draw: render,
+    active: () => mode === "osm", retry: reload });
+  const update = data.update;
 
   // ---------------------------------------------------------------- disegno
-  const markers = new Map(); // firma dell'aggregato -> marker HTML
-  let hoverPopup = null;
   const STATE = { problems: "yes", notes: "note" };
   // "tipo|riservati|veicolo|esito dei controlli", e "|spaces" per i parcheggi con i posti disegnati.
   const parseCombo = (key) => {
@@ -389,7 +262,8 @@
   let listed = [], onlyClusters = false; // oggetti singoli visibili, per l'elenco
 
   function render() {
-    const seen = new Set(), used = new Set(), points = [], areas = [], clusters = [];
+    if (mode !== "osm") return;
+    const seen = new Set(), points = [], areas = [], clusters = [];
     listed = [];
     const counts = {};
     const [w, s, e, n] = map.getBounds().toArray().flat();
@@ -401,10 +275,7 @@
         ...(EQUIP[o.kind] || space ? [] : ["v:" + o.vehicle, "k:" + o.kind]), ...(o.spaces ? ["k:space"] : [])])
         counts[key] = (counts[key] || 0) + k;
     };
-    for (const [z, x, y] of visibleTiles()) {
-      const t = cached(z, x, y);
-      if (!t || used.has(t)) continue;
-      used.add(t);
+    data.each((t) => {
       for (const f of t.features) {
         const p = f.properties, [lon, lat] = f.geometry.coordinates;
         const inView = lon >= w && lon <= e && lat >= s && lat <= n;
@@ -426,14 +297,18 @@
         points.push({ type: "Feature", geometry: f.geometry, properties: space ? base
           : { ...base, icon: iconKey(o), scale: iconScale(o), far: EQUIP[p.kind] ? 0.45 : iconScale(o), order: EQUIP[p.kind] ? -1 : p.kind === "none" ? 0 : 1 + p.reserved.length } });
       }
-    }
-    map.getSource("areas")?.setData({ type: "FeatureCollection", features: areas });
-    map.getSource("parkings")?.setData({ type: "FeatureCollection", features: points }); // gli aggregati non aspettano la mappa di base
-    renderClusters(clusters);
+    });
+    draw(areas, points, clusters);
     updateLegendCounts(counts, lots, spaces);
     onlyClusters = clusters.length > 0 && !listed.length;
     UI.refreshObjects();
     if (clusters.length || (points.length + areas.length && map.getSource("parkings"))) UI.drawn();
+  }
+
+  function draw(areas, points, clusters) {
+    map.getSource("areas")?.setData({ type: "FeatureCollection", features: areas });
+    map.getSource("parkings")?.setData({ type: "FeatureCollection", features: points }); // gli aggregati non aspettano la mappa di base
+    renderClusters(clusters);
   }
 
   // Un posto ha il colore della categoria a cui è riservato.
@@ -442,7 +317,7 @@
   // Elenco degli oggetti nella vista: la stessa scheda, aperta anche da tastiera.
   const titleOf = ({ vehicle, kind, reserved, capacity }) => (EQUIP[kind] ? EQUIP[kind].one
     : kind === "space" ? (capacity > 1 ? "Posti" : "Posto") + (reserved.length ? (capacity > 1 ? " riservati" : " riservato") : " auto") : vehicle === "car" ? "Parcheggio" : `Parcheggio per ${VEH[vehicle].name.toLowerCase()}`);
-  UI.setObjects({
+  const objects = {
     title: "Parcheggi ed elementi nella vista",
     rows: () => (onlyClusters ? "Avvicinati per vedere i singoli parcheggi" : listed.map((o) => ({
       id: o.id, at: o.at, color: colorOf(o), title: titleOf(o),
@@ -450,125 +325,33 @@
         ...o.reserved.map((r) => RES[r].name), o.state === "yes" ? "Con Problemi" : o.state === "note" ? "Solo un Nodo" : ""].filter(Boolean).join(" · "),
     }))),
     open: (row) => openPopup(row.id, row.at),
+  };
+
+  // Aggregati: esterno = capienza e altri elementi, medio = quota degli oggetti con i singoli
+  // posti disegnati e con ciascuna categoria di posti riservati, interno = quota degli oggetti
+  // con problemi o solo su un nodo.
+  function countCluster(counts) {
+    const c = { total: 0, spaces: 0, vehicles: {}, kinds: {}, equipment: {}, reserved: {}, states: {} }, drawnOnly = onlySpaces();
+    const add = (to, t, n) => { to[t] = (to[t] || 0) + n; };
+    for (const [key, n] of Object.entries(counts)) {
+      const o = parseCombo(key);
+      // Un posto disegnato non è un parcheggio in più.
+      if (o.kind === "space" || !passes(drawnOnly && o.spaces ? { ...o, kind: "space" } : o)) continue;
+      if (o.spaces && enabled.has("k:space")) c.spaces += n;
+      if (EQUIP[o.kind]) add(c.equipment, o.kind, n);
+      else { add(c.kinds, o.kind, n); add(c.vehicles, o.vehicle, n); }
+      for (const r of o.reserved) add(c.reserved, r, n);
+      add(c.states, o.state, n);
+      c.total += n;
+    }
+    return c;
+  }
+  const pieElement = (c) => ParkingMap.pie(c.total, {
+    outer: [...KINDS.map(([t, color]) => [color, c.kinds[t] || 0]), [EQUIPMENT_COLOR, sumOf(c.equipment)]],
+    middle: [[SPACES[1], c.spaces], ...RESERVED.map(([t, color]) => [color, c.reserved[t] || 0])],
+    middleTotal: Math.max(c.total, c.spaces + sumOf(c.reserved)),
+    inner: [[PROBLEM_COLOR, c.states.yes || 0], [NOTE_COLOR, c.states.note || 0]],
   });
-
-  const MIN_SPACING = 110; // distanza minima in px tra i centri di due aggregati
-  const sumOf = (counts) => Object.values(counts).reduce((a, b) => a + b, 0);
-  const pieRadius = (total) => Math.round(21 + 7 * Math.log10(total + 1));
-
-  // Unisce gli aggregati che sullo schermo si sovrapporrebbero, così la mappa
-  // resta leggibile a qualsiasi zoom (anche tra tile diverse).
-  function mergeOnScreen(clusters) {
-    const items = [], drawnOnly = onlySpaces();
-    for (const f of clusters) {
-      const vehicles = {}, kinds = {}, equipment = {}, reserved = {}, states = {};
-      let total = 0, spaces = 0;
-      for (const [key, n] of Object.entries(f.properties.counts)) {
-        const o = parseCombo(key);
-        // Un posto disegnato non è un parcheggio in più.
-        if (o.kind === "space" || !passes(drawnOnly && o.spaces ? { ...o, kind: "space" } : o)) continue;
-        if (o.spaces && enabled.has("k:space")) spaces += n;
-        const own = EQUIP[o.kind] ? equipment : kinds;
-        own[o.kind] = (own[o.kind] || 0) + n;
-        if (own === kinds) vehicles[o.vehicle] = (vehicles[o.vehicle] || 0) + n;
-        for (const r of o.reserved) reserved[r] = (reserved[r] || 0) + n;
-        states[o.state] = (states[o.state] || 0) + n;
-        total += n;
-      }
-      if (!total) continue;
-      const [lon, lat] = f.geometry.coordinates;
-      const pt = map.project([lon, lat]);
-      items.push({ lon, lat, x: pt.x, y: pt.y, vehicles, kinds, equipment, reserved, states, spaces, total });
-    }
-    items.sort((a, b) => b.total - a.total);
-    const kept = [];
-    const add = (to, from) => { for (const [t, n] of Object.entries(from)) to[t] = (to[t] || 0) + n; };
-    for (const it of items) {
-      const host = kept.find((k) => Math.hypot(k.x - it.x, k.y - it.y) <
-        Math.max(MIN_SPACING, pieRadius(k.total) + pieRadius(it.total) + 12));
-      if (!host) { kept.push(it); continue; }
-      const sum = host.total + it.total;
-      for (const k of ["lon", "lat", "x", "y"]) host[k] = (host[k] * host.total + it[k] * it.total) / sum;
-      add(host.vehicles, it.vehicles);
-      add(host.kinds, it.kinds);
-      add(host.equipment, it.equipment);
-      add(host.reserved, it.reserved);
-      add(host.states, it.states);
-      host.spaces += it.spaces;
-      host.total = sum;
-    }
-    return kept;
-  }
-
-  function renderClusters(clusters) {
-    const keep = new Set();
-    for (const c of mergeOnScreen(clusters)) {
-      const center = [c.lon, c.lat];
-      const sig = `${c.lon.toFixed(5)},${c.lat.toFixed(5)}|${JSON.stringify([c.vehicles, c.kinds, c.equipment, c.reserved, c.states, c.spaces])}`;
-      keep.add(sig);
-      if (markers.has(sig)) continue;
-      const el = pieElement(c);
-      el.addEventListener("click", (e) => {
-        e.stopPropagation();
-        hoverPopup?.remove();
-        map.easeTo({ center, zoom: Math.min(map.getZoom() + 2, 16) });
-      });
-      el.addEventListener("pointerenter", (e) => {
-        if (e.pointerType !== "mouse" || !HOVER.matches) return; // al tocco: solo ingrandimento
-        hoverPopup?.remove();
-        hoverPopup = new maplibregl.Popup({ closeButton: false, offset: el.offsetWidth / 2 + 4, className: "pie-popup" })
-          .setLngLat(center).setHTML(pieDetails(c)).addTo(map);
-      });
-      el.addEventListener("pointerleave", () => { hoverPopup?.remove(); hoverPopup = null; });
-      markers.set(sig, new maplibregl.Marker({ element: el }).setLngLat(center).addTo(map));
-      el.setAttribute("aria-label", pieLabel(c)); // dopo addTo, che mette un'etichetta generica
-    }
-    for (const [sig, m] of markers) {
-      if (keep.has(sig)) continue;
-      // Chi usa la tastiera resta sulla mappa quando il suo aggregato si divide.
-      if (m.getElement() === document.activeElement) map.getCanvas().focus({ preventScroll: true });
-      m.remove();
-      markers.delete(sig);
-    }
-  }
-
-  // Grafico ad anelli concentrici con il totale al centro: esterno = capienza e altri elementi,
-  // centrale = quota degli oggetti con i singoli posti disegnati e con ciascuna categoria di posti riservati,
-  // interno = quota degli oggetti con problemi o solo su un nodo. Le misure sono quelle degli altri siti.
-  function ring(r, outer, inner, parts, total) {
-    let angle = -Math.PI / 2, out = "";
-    const p = (rad, a) => `${(r + rad * Math.cos(a)).toFixed(2)} ${(r + rad * Math.sin(a)).toFixed(2)}`;
-    for (const [color, n] of parts) {
-      const frac = n / total;
-      if (frac <= 0) continue;
-      if (frac >= 0.9999) {
-        out += `<circle cx="${r}" cy="${r}" r="${(outer + inner) / 2}" fill="none" stroke="${color}" stroke-width="${outer - inner}"/>`;
-        break;
-      }
-      const a1 = angle + frac * 2 * Math.PI, large = frac > 0.5 ? 1 : 0;
-      out += `<path d="M ${p(outer, angle)} A ${outer} ${outer} 0 ${large} 1 ${p(outer, a1)} L ${p(inner, a1)} A ${inner} ${inner} 0 ${large} 0 ${p(inner, angle)} Z" fill="${color}"/>`;
-      angle = a1;
-    }
-    return out;
-  }
-
-  function pieElement(c) {
-    const r = pieRadius(c.total);
-    const r1 = r * 0.74, r2 = r * 0.56, r3 = r * 0.47; // limiti degli anelli
-    const track = (outer, inner) => `<circle cx="${r}" cy="${r}" r="${(outer + inner) / 2}" class="track" stroke-width="${outer - inner}"/>`;
-    const sum = c.spaces + sumOf(c.reserved);
-    const size = r * 2;
-    const el = document.createElement("button");
-    el.type = "button";
-    el.className = "pie";
-    el.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
-      <circle cx="${r}" cy="${r}" r="${r}" class="bg"/>
-      ${ring(r, r, r1 + 1, [...KINDS.map(([t, color]) => [color, c.kinds[t] || 0]), [EQUIPMENT_COLOR, sumOf(c.equipment)]], c.total)}
-      ${ring(r, r1, r2 + 1, [[SPACES[1], c.spaces], ...RESERVED.map(([t, color]) => [color, c.reserved[t] || 0])], Math.max(c.total, sum))}
-      ${track(r2, r3)}${ring(r, r2, r3, [[PROBLEM_COLOR, c.states.yes || 0], [NOTE_COLOR, c.states.note || 0]], c.total)}
-      <text x="50%" y="50%" text-anchor="middle" dominant-baseline="central" font-size="${Math.max(10, Math.round(r3 * 0.68))}">${num(c.total)}</text></svg>`;
-    return el;
-  }
 
   // Lo stesso contenuto in una frase, per chi usa la tastiera o un lettore di schermo.
   const pieLabel = (c) => `${num(c.total)} tra parcheggi e altri elementi, ${num(c.kinds.none || 0)} parcheggi senza capienza, ${num(c.spaces)} con i posti disegnati, ${
@@ -576,20 +359,18 @@
 
   function pieDetails(c) {
     const { yes, note } = c.states, others = sumOf(c.equipment);
-    const row = (sw, name, n) => `<tr><td>${sw}${name}</td><td class="n">${PCT.format(n / c.total)}</td><td class="n">${num(n)}</td></tr>`;
+    const row = (sw, name, n) => ParkingMap.pieRow(sw, name, n, c.total), ringRows = ParkingMap.pieRing;
     const rows = (defs, counts, sw) => defs.filter(([t]) => counts[t]).map(([t, v, name]) => row(sw(v), name, counts[t])).join("");
     const dot = (color) => `<span class="sw" style="background:${color}"></span>`;
-    const ringRows = (name, body) => (body ? `<tr class="ring-name"><td colspan="3">${name}</td></tr>${body}` : "");
     const groups = [
       rows(VEHICLES, c.vehicles, glyph),
       ringRows("Anello Esterno", rows(KINDS, c.kinds, dot) + (others ? row(dot(EQUIPMENT_COLOR), "Altri Elementi", others) : "")),
       ringRows("Anello Medio", (c.spaces ? row(dot(SPACES[1]), SPACES[2], c.spaces) : "") + rows(RESERVED, c.reserved, (color) => `<span class="sw ring" style="border-color:${color}"></span>`)),
       ringRows("Anello Interno", (yes ? row(dot(PROBLEM_COLOR), "Con Problemi", yes) : "") + (note ? row(dot(NOTE_COLOR), "Solo un Nodo", note) : "")),
     ];
-    return `<div class="pie-details"><b>${num(c.total)} tra parcheggi e altri elementi</b>
-      <table>${groups.join("")}</table>
-      <div class="hint">Clic per ingrandire</div></div>`;
+    return `<b>${num(c.total)} tra parcheggi e altri elementi</b><table>${groups.join("")}</table>`;
   }
+  const renderClusters = ParkingMap.clusterLayer(map, { count: countCluster, element: pieElement, label: pieLabel, details: pieDetails });
 
   // ---------------------------------------------------------------- dettagli
   const CAPACITY_NAME = {
@@ -646,16 +427,30 @@
     return null;
   }
 
+  // Pulsanti dei dettagli, in entrambe le schede. data-josm: { lat, lon, select } apre un
+  // oggetto, { lat, lon, tags } ne aggiunge uno; data-copy copia i tag e apre data-open.
   const CHANGESET = { comment: "Parcheggi", hashtags: "#parcheggi" };
+  const idUrl = (query, hash) => `https://www.openstreetmap.org/edit?editor=id${query}#${new URLSearchParams({ ...hash, ...CHANGESET }).toString().replace(/\+/g, "%20")}`;
   const JOSM = "http://127.0.0.1:8111";
   document.addEventListener("click", async (e) => {
+    const copy = e.target.closest("[data-copy]");
+    if (copy) {
+      // Prima copia (la pagina deve avere il focus), poi apri iD in una nuova scheda.
+      let ok = true;
+      try { await navigator.clipboard.writeText(copy.dataset.copy); } catch (err) { ok = false; }
+      const win = window.open(copy.dataset.open, "_blank");
+      if (win) win.opener = null; else location.href = copy.dataset.open;
+      flash(copy, ok ? "Tag copiati: incollali in iD ✓" : "Copia dei tag non riuscita");
+      return;
+    }
     const b = e.target.closest("[data-josm]");
     if (!b) return;
-    const { lat, lon, select } = JSON.parse(b.dataset.josm), d = 0.0008;
+    const { lat, lon, select, tags } = JSON.parse(b.dataset.josm), d = 0.0008;
     const q = new URLSearchParams({ left: (lon - d).toFixed(6), right: (lon + d).toFixed(6), bottom: (lat - d).toFixed(6),
-      top: (lat + d).toFixed(6), select, changeset_comment: CHANGESET.comment, changeset_hashtags: CHANGESET.hashtags });
+      top: (lat + d).toFixed(6), ...(select && { select }), changeset_comment: CHANGESET.comment, changeset_hashtags: CHANGESET.hashtags });
     try {
       await fetch(`${JOSM}/load_and_zoom?${q}`, { mode: "no-cors" });
+      if (tags) await fetch(`${JOSM}/add_node?lon=${lon}&lat=${lat}&addtags=${encodeURIComponent(tags)}`, { mode: "no-cors" });
       flash(b, "Inviato a JOSM ✓");
     } catch (err) {
       flash(b, "JOSM non risponde (controllo remoto attivo?)");
@@ -667,6 +462,7 @@
   // Il parcheggio aperto è nell'indirizzo (?r=w123, vedi ui.js), che così si può condividere.
   async function openFromAddress() {
     const id = UI.linkedId;
+    if (openData.owns(id)) { openData.openLinked(id); return; }
     if (!/^[nwr]\d{1,18}$/.test(id || "")) return;
     try {
       const { geometry } = await UI.getJSON(`${API}/v1/parkings/${id}`);
@@ -702,7 +498,6 @@
     const address = [tags["addr:street"], tags["addr:housenumber"]].filter(Boolean).join(", ");
     const capacity = Object.keys(tags).filter(isCapacity).sort((a, b) => a.localeCompare(b));
     const site = website(tags);
-    const idUrl = `https://www.openstreetmap.org/edit?editor=id&${type}=${osmId}#${new URLSearchParams(CHANGESET).toString().replace(/\+/g, "%20")}`;
     popup.setHTML(`<div class="popup">
       <h2>${esc(tags.name || title)}</h2>
       ${tags.name && p.vehicle !== "car" ? `<div class="addr">${title}</div>` : ""}
@@ -720,7 +515,7 @@
       <div class="links"><a href="${esc(p.url)}" target="_blank" rel="noopener">OSM ${type}/${osmId}</a>
         ${site ? `<a href="${esc(site)}" target="_blank" rel="noopener">Sito web</a>` : ""}</div>
       <div class="editors">
-        <a class="ed${incomplete || flags.length || notes.length ? " primary" : ""}" href="${esc(idUrl)}" target="_blank" rel="noopener">${
+        <a class="ed${incomplete || flags.length || notes.length ? " primary" : ""}" href="${esc(idUrl(`&${type}=${osmId}`))}" target="_blank" rel="noopener">${
           incomplete ? "Aggiungi la capienza in iD" : "Modifica in iD"}</a>
         <button type="button" class="ed" data-josm="${esc(JSON.stringify({ lat, lon, select: type + osmId }))}">Apri in JOSM</button></div>
       ${UI.tagsTable(tags)}
@@ -742,9 +537,12 @@
       else if (lagMin > 60) { state = "updating"; text = "Aggiornamento dei dati OSM in corso"; }
       UI.setStatus(state, text, `
         <div>Dati OSM aggiornati al: ${fmtDate(s.osm?.data_timestamp)}</div>
-        <div>Mappa aggiornata ai dati OSM del: ${fmtDate(s.current_as_of)}</div>`);
+        <div>Mappa aggiornata ai dati OSM del: ${fmtDate(s.current_as_of)}</div>
+        ${s.compare ? `<div>Confronto con i dati aperti del: ${fmtDate(s.compare.built_at)}</div>` : ""}
+        ${s.datasets_failed?.length ? `<div>${num(s.datasets_failed.length)} elenchi dei comuni non sono stati riletti: restano i dati precedenti</div>` : ""}`);
       // Dati nuovi sul server: la mappa si aggiorna senza ricaricare la pagina.
-      if (generation !== null && s.data && s.data.generation !== generation) { cache.clear(); generation = null; update(); }
+      const fresh = [data.refresh(s.data?.generation), openData.refresh(s.compare?.generation)];
+      if (fresh.some(Boolean)) updateView();
     } catch (err) {
       UI.setStatus("bad", "API non raggiungibile", `<div>${esc(API)}</div>`);
     }
@@ -766,8 +564,38 @@
     } catch (err) { /* i totali sono facoltativi */ }
   }
 
-  update();
+  // ---------------------------------------------------------------- schede
+  // "osm" è la mappa dei parcheggi di OSM, "data" il confronto con i dati aperti dei comuni
+  // (?vista=dati, opendata.js). Una sola disegna: l'altra toglie ciò che ha sulla mappa.
+  const VISTA = { dati: "data", parcheggi: "osm" };
+  const linked = UI.linkedId || "";
+  let mode = VISTA[params.get("vista")] || (localStorage.getItem("pk-mode") === "data" ? "data" : "osm");
+  const openData = OpenDataView({ map, API, VEHICLES, EQUIPMENT, OSM_TYPE, idUrl, fmtDate, active: () => mode === "data", retry: reload,
+    showShape, openInOSM: (id, at) => { setMode("osm"); openPopup(id, at); } });
+  if (linked) mode = openData.owns(linked) ? "data" : "osm";
+  const tabs = document.querySelectorAll("#toolbar [data-mode]");
+  tabs.forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
+  function updateView() { return mode === "osm" ? update() : openData.update(); }
+  function reload() { updateView(); loadStatus(); loadStats(); openData.loadDatasets(); }
+  function setMode(next) {
+    mode = next;
+    localStorage.setItem("pk-mode", mode);
+    const url = new URL(location.href);
+    if (mode === "data") url.searchParams.set("vista", "dati"); else url.searchParams.delete("vista");
+    history.replaceState(history.state, "", url);
+    tabs.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === mode)));
+    document.getElementById("legend-osm").hidden = mode !== "osm";
+    document.getElementById("legend-data").hidden = mode !== "data";
+    UI.dataError(null);
+    UI.closeDetails();
+    if (mode === "osm") { openData.clear(); updateFilteredBadge(); UI.setCompleteness(null); UI.setObjects(objects); }
+    else { draw([], [], []); openData.show(); }
+    updateView();
+  }
+
+  setMode(mode);
   loadStatus();
   loadStats();
-  setInterval(() => { loadStatus(); loadStats(); }, 5 * 60 * 1000);
+  openData.loadDatasets();
+  setInterval(() => { loadStatus(); loadStats(); openData.loadDatasets(); }, 5 * 60 * 1000);
 })();

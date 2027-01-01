@@ -30,12 +30,22 @@
   <!-- ui.js aggiunge testata, elenco dei siti, ricerca, stato dei dati e dettagli. -->
   <aside id="panel" class="panel">
     <div id="panel-body" class="panel-body">
-      <section id="legend" aria-label="Legenda e filtri"></section>
+      <section id="toolbar" class="toolbar" aria-label="Scheda">
+        <div class="seg">
+          <button type="button" data-mode="osm" aria-pressed="true">Parcheggi OSM</button>
+          <button type="button" data-mode="data" aria-pressed="false">Dati Aperti</button>
+        </div>
+      </section>
+      <section id="legend" aria-label="Legenda e filtri">
+        <div id="legend-osm"></div>
+        <div id="legend-data" hidden></div>
+      </section>
       <div id="about">
         <p>I parcheggi italiani per auto, biciclette e moto su OpenStreetMap: capienza, singoli posti, parcometri, ingressi e possibili problemi di mappatura.</p>
         <p>I controlli sono automatici e possono sbagliare: verifica sempre prima di modificare OSM.</p>
         <p id="totals"></p>
-        <p>Dati: © <a href="https://www.openstreetmap.org/copyright">contributori di OpenStreetMap</a> (ODbL). <a href="https://github.com/giopera/OSMParking">Codice sorgente</a></p>
+        <p>La scheda Dati Aperti confronta con OSM gli elenchi di rastrelliere, parcheggi, posti per disabili, posti per moto e parcometri pubblicati da alcuni comuni.</p>
+        <p>Dati: © <a href="https://www.openstreetmap.org/copyright">contributori di OpenStreetMap</a> (ODbL)<span id="sources"></span>. <a href="https://github.com/giopera/OSMParking">Codice sorgente</a></p>
       </div>
     </div>
   </aside>
@@ -43,6 +53,8 @@
   <script src="vendor/maplibre-gl.js"></script>
   <script src="ui.js"></script>
   <script src="config.js"></script>
+  <script src="map.js"></script>
+  <script src="opendata.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

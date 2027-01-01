@@ -1,5 +1,7 @@
 /* Stili del solo sito; quelli comuni sono in ui.css. */
 
+.toolbar { padding: 4px 0 2px; }
+
 /* ---------- legenda: simboli */
 .lg-item .glyph { display: grid; place-items: center; width: 20px; height: 20px; margin: 0 -3px; flex: none; border-radius: 50%; background: #475569; color: #fff;
   transition: opacity .15s, transform .15s; }
@@ -20,6 +22,20 @@
 .popup .problems li::marker { color: #ea580c; }
 .popup .problems.notes { background: #fdf6e7; color: #6b4b12; }
 .popup .problems.notes li::marker { color: #d9923b; }
+
+/* ---------- scheda Dati Aperti */
+.town > summary { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 3px 8px; border-radius: 8px; cursor: pointer; list-style: none; }
+.town > summary::-webkit-details-marker { display: none; }
+.town > summary:hover { background: var(--raised); }
+.town > summary .name { flex: 1; }
+.lg-group .town[open] > summary .chev { margin: -4px 1px 0 0; transform: rotate(45deg); }
+.town[open] > summary .name { font-weight: 600; }
+.town .lg-item { padding-left: 26px; }
+.popup table.compare { margin-top: 10px; }
+.popup table.compare :is(td, th + th) { text-align: right; font-variant-numeric: tabular-nums; }
+.popup table.compare td { font-weight: 600; }
+
+@media (max-width: 1000px) { .town > summary { min-height: 44px; } }
 
 /* ---------- tema scuro */
 [data-theme="dark"] .popup .problems { background: #3a2115; color: #fdc9a5; }

@@ -31,7 +31,7 @@ import (
 )
 
 // Version of the API, reported by / and /v1/status.
-const Version = "1.3.0"
+const Version = "1.4.0"
 
 //go:embed openapi.json
 var openapiJSON []byte
@@ -51,6 +51,9 @@ func New(cfg *config.Config, pool *pgxpool.Pool) http.Handler {
 	mux.HandleFunc("GET /v1/parkings", s.parkings)
 	mux.HandleFunc("GET /v1/parkings/{id}", s.parking)
 	mux.HandleFunc("GET /v1/stats", s.stats)
+	mux.HandleFunc("GET /v1/datasets", s.datasets)
+	mux.HandleFunc("GET /v1/places", s.places)
+	mux.HandleFunc("GET /v1/places/{id...}", s.place)
 	mux.HandleFunc("GET /v1/status", s.status)
 	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("GET /docs", docs)
@@ -239,7 +242,7 @@ func newPoint(x, y float64) point { return point{"Point", [2]float64{round6(x), 
 
 func (s *Server) root(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, r, 200, map[string]any{"name": "Parking viewer API", "version": Version, "docs": "/docs",
-		"endpoints": []string{"/v1/parkings", "/v1/parkings/{id}", "/v1/stats", "/v1/status"}})
+		"endpoints": []string{"/v1/parkings", "/v1/parkings/{id}", "/v1/stats", "/v1/datasets", "/v1/places", "/v1/places/{id}", "/v1/status"}})
 }
 
 // enumParam reads a comma-separated list of names as their positions in all.
@@ -255,34 +258,56 @@ func enumParam(q url.Values, name string, all []string) ([]int16, error) {
 	return out, nil
 }
 
-type query struct {
+// area is what every map request has.
+type area struct {
 	bbox        [4]float64
-	vehicles    []int16
-	kinds       []int16
-	reserved    parking.Reserved // any of these
-	problems    *bool
-	shapes      bool // also the shape of the areas
 	limit, grid int
 }
 
-func (s *Server) parseQuery(q url.Values) (*query, error) {
-	p := &query{}
+func (s *Server) parseArea(q url.Values) (p area, err error) {
 	parts := strings.Split(q.Get("bbox"), ",")
 	if len(parts) != 4 {
-		return nil, errors.New("bbox is required: minLon,minLat,maxLon,maxLat")
+		return p, errors.New("bbox is required: minLon,minLat,maxLon,maxLat")
 	}
 	for i, x := range parts {
 		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
 		if err != nil {
-			return nil, errors.New("bbox must be minLon,minLat,maxLon,maxLat")
+			return p, errors.New("bbox must be minLon,minLat,maxLon,maxLat")
 		}
 		p.bbox[i] = f
 	}
 	b := p.bbox
 	if !(-180 <= b[0] && b[0] < b[2] && b[2] <= 180 && -90 <= b[1] && b[1] < b[3] && b[3] <= 90) {
-		return nil, errors.New("invalid bbox")
+		return p, errors.New("invalid bbox")
 	}
+	if p.limit, err = intParam(q, "limit", s.cfg.APIMaxFeatures, 1, math.MaxInt32); err != nil {
+		return p, err
+	}
+	p.limit = min(p.limit, s.cfg.APIMaxFeatures)
+	p.grid, err = intParam(q, "grid", 48, 1, 256)
+	return p, err
+}
+
+// cell is the side of a cell of the grid, in degrees.
+func (p *area) cell() float64 {
+	return max(p.bbox[2]-p.bbox[0], p.bbox[3]-p.bbox[1]) / float64(p.grid)
+}
+
+type query struct {
+	area
+	vehicles []int16
+	kinds    []int16
+	reserved parking.Reserved // any of these
+	problems *bool
+	shapes   bool // also the shape of the areas
+}
+
+func (s *Server) parseQuery(q url.Values) (*query, error) {
+	p := &query{}
 	var err error
+	if p.area, err = s.parseArea(q); err != nil {
+		return nil, err
+	}
 	if p.vehicles, err = enumParam(q, "vehicles", parking.Vehicles[:]); err != nil {
 		return nil, err
 	}
@@ -311,12 +336,7 @@ func (s *Server) parseQuery(q url.Values) (*query, error) {
 		}
 		p.reserved |= 1 << i
 	}
-	if p.limit, err = intParam(q, "limit", s.cfg.APIMaxFeatures, 1, math.MaxInt32); err != nil {
-		return nil, err
-	}
-	p.limit = min(p.limit, s.cfg.APIMaxFeatures)
-	p.grid, err = intParam(q, "grid", 48, 1, 256)
-	return p, err
+	return p, nil
 }
 
 // problemsSQL is the mask of the problems of a row, without the notes.
@@ -411,57 +431,71 @@ func (s *Server) points(ctx context.Context, p *query) ([]any, error) {
 	return out, err
 }
 
-// clusters aggregates on a grid (`grid` cells across the bbox). Cells are
-// anchored at 0,0, so adjacent tiles requested separately line up.
+// clusters aggregates on a grid (`grid` cells across the bbox).
 func (s *Server) clusters(ctx context.Context, p *query) ([]any, error) {
-	cell := max(p.bbox[2]-p.bbox[0], p.bbox[3]-p.bbox[1]) / float64(p.grid)
-	rows, err := s.pool.Query(ctx, `
-		SELECT floor(ST_X(geom) / $9::float8)::int AS cx, floor(ST_Y(geom) / $9::float8)::int AS cy,
-		       vehicle, kind, reserved, CASE WHEN `+problemsSQL+` <> 0 THEN 'problems' WHEN flags <> 0 THEN 'notes' ELSE '' END, has_spaces, count(*)::int, sum(ST_X(geom)), sum(ST_Y(geom))
-		FROM parking WHERE `+where+` GROUP BY 1, 2, 3, 4, 5, 6, 7 ORDER BY 1, 2`, p.args(cell)...)
+	rows, err := s.pool.Query(ctx, `SELECT `+cellSQL("$9")+`,
+		       vehicle, kind, reserved, CASE WHEN `+problemsSQL+` <> 0 THEN 'problems' WHEN flags <> 0 THEN 'notes' ELSE '' END, has_spaces
+		FROM parking WHERE `+where+` GROUP BY 1, 2, 6, 7, 8, 9, 10 ORDER BY 1, 2`, p.args(p.cell())...)
 	if err != nil {
 		return nil, err
 	}
-	type cluster struct {
-		n      int
-		sx, sy float64
-		counts map[string]int
-	}
-	var order [][2]int
-	cells := map[[2]int]*cluster{}
 	var (
-		key                     [2]int
+		c                       cellCount
 		vehicle, kind, reserved int16
 		state                   string
 		hasSpaces               bool
-		n                       int
-		sx, sy                  float64
 	)
-	if _, err := pgx.ForEachRow(rows, []any{&key[0], &key[1], &vehicle, &kind, &reserved, &state, &hasSpaces, &n, &sx, &sy}, func() error {
-		c := cells[key]
-		if c == nil {
-			c = &cluster{counts: map[string]int{}}
-			cells[key] = c
-			order = append(order, key)
-		}
-		c.n += n
-		c.sx += sx
-		c.sy += sy
+	return grid(rows, &c, []any{&vehicle, &kind, &reserved, &state, &hasSpaces}, func() string {
 		k := []string{parking.Kind(kind).String(), strings.Join(reservedList(parking.Reserved(reserved)), ","),
 			parking.Vehicle(vehicle).String(), state}
 		if hasSpaces {
 			k = append(k, "spaces")
 		}
-		c.counts[strings.Join(k, "|")] = n
+		return strings.Join(k, "|")
+	})
+}
+
+// cellCount is what the first columns of a clusters query say, see cellSQL.
+type cellCount struct {
+	cell   [2]int
+	n      int
+	sx, sy float64
+}
+
+// cellSQL are those columns. Cells are anchored at 0,0, so adjacent tiles
+// requested separately line up.
+func cellSQL(side string) string {
+	return fmt.Sprintf(`floor(ST_X(geom) / %[1]s::float8)::int, floor(ST_Y(geom) / %[1]s::float8)::int, count(*)::int, sum(ST_X(geom)), sum(ST_Y(geom))`, side)
+}
+
+// grid makes one feature for each cell, with the objects counted by label.
+func grid(rows pgx.Rows, c *cellCount, more []any, label func() string) ([]any, error) {
+	type cluster struct {
+		n      int
+		sx, sy float64
+		counts map[string]int
+	}
+	var order []*cluster
+	cells := map[[2]int]*cluster{}
+	if _, err := pgx.ForEachRow(rows, append([]any{&c.cell[0], &c.cell[1], &c.n, &c.sx, &c.sy}, more...), func() error {
+		k := cells[c.cell]
+		if k == nil {
+			k = &cluster{counts: map[string]int{}}
+			cells[c.cell] = k
+			order = append(order, k)
+		}
+		k.n += c.n
+		k.sx += c.sx
+		k.sy += c.sy
+		k.counts[label()] += c.n
 		return nil
 	}); err != nil {
 		return nil, err
 	}
 	out := make([]any, 0, len(order))
 	for _, k := range order {
-		c := cells[k]
-		out = append(out, map[string]any{"type": "Feature", "geometry": newPoint(c.sx/float64(c.n), c.sy/float64(c.n)),
-			"properties": map[string]any{"cluster": true, "count": c.n, "counts": c.counts}})
+		out = append(out, map[string]any{"type": "Feature", "geometry": newPoint(k.sx/float64(k.n), k.sy/float64(k.n)),
+			"properties": map[string]any{"cluster": true, "count": k.n, "counts": k.counts}})
 	}
 	return out, nil
 }
@@ -626,6 +660,11 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	failed, err := s.failedDatasets(ctx)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
 	// The data on the map reflects everything replicated so far, unless a
 	// change is still waiting for the next refresh.
 	pending := osm.DataVersion != data.DataVersion
@@ -637,6 +676,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"version": Version, "ok": len(errs) == 0 && data.Generation > 0 && osm.Status == "ready",
 		"osm": kv["osm"], "data": kv["data"], "pending_refresh": pending, "current_as_of": current,
 		"worker_heartbeat": kv["worker.heartbeat"], "errors": errs,
+		"compare": kv["compare"], "datasets_failed": failed,
 	})
 }
 

@@ -22,7 +22,7 @@ import (
 // The updater's side of the database, as its clients see it.
 const fakeUpdater = `
 	DROP SCHEMA IF EXISTS osm_feeds, osmu CASCADE;
-	DROP TABLE IF EXISTS kv_state, parking, facility;
+	DROP TABLE IF EXISTS kv_state, parking, facility, dataset, public.place; -- PostGIS has a tiger.place
 	CREATE EXTENSION IF NOT EXISTS postgis;
 	CREATE SCHEMA osmu;
 	CREATE SCHEMA osm_feeds;
@@ -76,6 +76,7 @@ func TestFeedToAPI(t *testing.T) {
 	t.Setenv("UPDATER_URL", updater.URL)
 	t.Setenv("UPDATER_TOKEN", "secret")
 	t.Setenv("SYNC_MIN_INTERVAL", "0")
+	t.Setenv("OPEN_DATA", "false") // see TestOpenData
 	cfg := config.Load()
 	pool, err := db.Connect(ctx, url, 4)
 	if err != nil {

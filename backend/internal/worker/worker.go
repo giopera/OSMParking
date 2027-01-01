@@ -1,5 +1,6 @@
 // Package worker is the long-running job loop: it registers the OSM feed with
-// the updater and refreshes the parking table when the feed changes.
+// the updater, refreshes the parking table when the feed changes, and reads
+// the towns' open data and compares it with OSM.
 //
 // There is no cron: the last run of every job is in the database, so after a
 // reboot the loop sees what is overdue and catches up immediately.
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/giopera/OSMParking/backend/internal/compare"
 	"github.com/giopera/OSMParking/backend/internal/config"
 	"github.com/giopera/OSMParking/backend/internal/db"
 	"github.com/giopera/OSMParking/backend/internal/feed"
@@ -30,6 +32,7 @@ type Worker struct {
 	cfg     *config.Config
 	pool    *pgxpool.Pool
 	retries map[string]retry
+	once    bool // everything that is due in one step
 }
 
 func New(cfg *config.Config, pool *pgxpool.Pool) *Worker {
@@ -98,6 +101,19 @@ func (w *Worker) Step(ctx context.Context) error {
 		_, err = feed.Sync(ctx, w.cfg, w.pool)
 		return err
 	})
+
+	// The towns' open data: one dataset per step, so that the OSM data does not
+	// wait for slow sites; then the comparison, as soon as either changes.
+	if w.cfg.OpenData {
+		w.run(ctx, "open_data", func() error { return compare.Read(ctx, w.pool, w.cfg.UserAgent, w.once) })
+	}
+	w.run(ctx, "compare", func() error {
+		due, err := compare.Due(ctx, w.pool)
+		if err != nil || !due {
+			return err
+		}
+		return compare.Run(ctx, w.pool)
+	})
 	return db.SetState(ctx, w.pool, "worker.heartbeat", time.Now().UTC().Format(time.RFC3339))
 }
 
@@ -105,6 +121,7 @@ func (w *Worker) Step(ctx context.Context) error {
 // errors are logged and retried; the pool reconnects by itself.
 func (w *Worker) Loop(ctx context.Context, once bool) {
 	slog.Info("worker started")
+	w.once = once
 	for ctx.Err() == nil {
 		if err := w.Step(ctx); err != nil && ctx.Err() == nil {
 			slog.Warn("worker step failed (database unavailable?), retrying", "err", err)
