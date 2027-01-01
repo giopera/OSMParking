@@ -370,7 +370,7 @@ func (s *Server) parkings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) points(ctx context.Context, p *query) ([]any, error) {
-	rows, err := s.pool.Query(ctx, `SELECT osm_type::text, osm_id, ST_X(geom), ST_Y(geom), vehicle, kind, reserved, capacity, flags,
+	rows, err := s.pool.Query(ctx, `SELECT osm_type::text, osm_id, ST_X(geom), ST_Y(geom), vehicle, kind, reserved, capacity, flags, has_spaces,
 			CASE WHEN $10 AND ST_Dimension(shape) = 2 THEN ST_AsGeoJSON(shape, 6) END
 		FROM parking WHERE `+where+` LIMIT $9`, p.args(p.limit, p.shapes)...)
 	if err != nil {
@@ -384,13 +384,17 @@ func (s *Server) points(ctx context.Context, p *query) ([]any, error) {
 		vehicle, kind, reserved int16
 		capacity                *int32
 		flags                   int32
+		hasSpaces               bool
 		shape                   *string
 	)
-	_, err = pgx.ForEachRow(rows, []any{&typ, &id, &x, &y, &vehicle, &kind, &reserved, &capacity, &flags, &shape}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&typ, &id, &x, &y, &vehicle, &kind, &reserved, &capacity, &flags, &hasSpaces, &shape}, func() error {
 		props := map[string]any{"id": typ + strconv.FormatInt(id, 10), "vehicle": parking.Vehicle(vehicle).String(),
 			"kind": parking.Kind(kind).String(), "reserved": reservedList(parking.Reserved(reserved))}
 		if capacity != nil {
 			props["capacity"] = *capacity
+		}
+		if hasSpaces {
+			props["has_spaces"] = true
 		}
 		if names := flagList(parking.Flag(flags)); len(names) > 0 {
 			props["flags"] = names
@@ -413,8 +417,8 @@ func (s *Server) clusters(ctx context.Context, p *query) ([]any, error) {
 	cell := max(p.bbox[2]-p.bbox[0], p.bbox[3]-p.bbox[1]) / float64(p.grid)
 	rows, err := s.pool.Query(ctx, `
 		SELECT floor(ST_X(geom) / $9::float8)::int AS cx, floor(ST_Y(geom) / $9::float8)::int AS cy,
-		       vehicle, kind, reserved, CASE WHEN `+problemsSQL+` <> 0 THEN 'problems' WHEN flags <> 0 THEN 'notes' ELSE '' END, count(*)::int, sum(ST_X(geom)), sum(ST_Y(geom))
-		FROM parking WHERE `+where+` GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 1, 2`, p.args(cell)...)
+		       vehicle, kind, reserved, CASE WHEN `+problemsSQL+` <> 0 THEN 'problems' WHEN flags <> 0 THEN 'notes' ELSE '' END, has_spaces, count(*)::int, sum(ST_X(geom)), sum(ST_Y(geom))
+		FROM parking WHERE `+where+` GROUP BY 1, 2, 3, 4, 5, 6, 7 ORDER BY 1, 2`, p.args(cell)...)
 	if err != nil {
 		return nil, err
 	}
@@ -429,10 +433,11 @@ func (s *Server) clusters(ctx context.Context, p *query) ([]any, error) {
 		key                     [2]int
 		vehicle, kind, reserved int16
 		state                   string
+		hasSpaces               bool
 		n                       int
 		sx, sy                  float64
 	)
-	if _, err := pgx.ForEachRow(rows, []any{&key[0], &key[1], &vehicle, &kind, &reserved, &state, &n, &sx, &sy}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&key[0], &key[1], &vehicle, &kind, &reserved, &state, &hasSpaces, &n, &sx, &sy}, func() error {
 		c := cells[key]
 		if c == nil {
 			c = &cluster{counts: map[string]int{}}
@@ -444,6 +449,9 @@ func (s *Server) clusters(ctx context.Context, p *query) ([]any, error) {
 		c.sy += sy
 		k := []string{parking.Kind(kind).String(), strings.Join(reservedList(parking.Reserved(reserved)), ","),
 			parking.Vehicle(vehicle).String(), state}
+		if hasSpaces {
+			k = append(k, "spaces")
+		}
 		c.counts[strings.Join(k, "|")] = n
 		return nil
 	}); err != nil {

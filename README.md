@@ -40,7 +40,7 @@ updater tracks.
 | `motorcycle` | `amenity=motorcycle_parking` |
 | `scooter` | `amenity=kick-scooter_parking`, `amenity=small_electric_vehicle_parking` |
 
-**Kind** (colour of the symbol, outer ring of the clusters)
+**Kind** (colour of the symbol, outer ring of the clusters, where the single spaces are not counted)
 
 | Kind | Meaning |
 | --- | --- |
@@ -57,6 +57,9 @@ updater tracks.
 "Next to" is within about 20 m. From zoom 15 the parkings and the spaces are drawn
 as coloured areas; a space has the colour of the type it is reserved for. The
 kinds from `payment` on are squares, and have no vehicle and no reserved spaces.
+
+**Parkings with single spaces mapped inside** (middle ring of the clusters): up close
+the spaces themselves are drawn.
 
 **Reserved spaces** (ring of the symbol, middle ring of the clusters; a parking can have several)
 

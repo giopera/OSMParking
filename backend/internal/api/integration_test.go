@@ -233,6 +233,28 @@ func TestFeedToAPI(t *testing.T) {
 	// Car parkings with single spaces inside after each of these, when there are any.
 	withSpaces := map[string]float64{"surface, too small, with a node inside": 1, "ticket machine at a free parking, more spaces than the capacity": 1,
 		"a smaller parking drawn over it, a space drawn too large, an open line": 1, "a relation with its polygon": 1}
+	// The same parkings on the map: marked as points, and counted apart in the clusters.
+	spacesOnMap := func(name string) {
+		t.Helper()
+		_, fc := get(t, h, "/v1/parkings?bbox=9.4,45.4,9.6,45.6")
+		points, clustered := 0.0, 0.0
+		for _, f := range fc["features"].([]any) {
+			if f.(map[string]any)["properties"].(map[string]any)["has_spaces"] == true {
+				points++
+			}
+		}
+		_, fc = get(t, h, "/v1/parkings?bbox=9.4,45.4,9.6,45.6&limit=1")
+		for _, f := range fc["features"].([]any) {
+			for key, n := range f.(map[string]any)["properties"].(map[string]any)["counts"].(map[string]any) {
+				if strings.HasSuffix(key, "|spaces") {
+					clustered += n.(float64)
+				}
+			}
+		}
+		if want := withSpaces[name]; points != want || clustered != want {
+			t.Errorf("%s: %v points and %v in clusters with spaces inside, want %v", name, points, clustered, want)
+		}
+	}
 	const area = "POLYGON((9.5 45.5, 9.501 45.5, 9.501 45.501, 9.5 45.501, 9.5 45.5))" // about 78 x 111 m
 	for _, c := range []struct {
 		name, sql string
@@ -271,6 +293,7 @@ func TestFeedToAPI(t *testing.T) {
 		if got := flags(c.sql); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
+		spacesOnMap(c.name)
 		_, s := get(t, h, "/v1/stats")
 		if got := s["vehicles"].(map[string]any)["car"].(map[string]any)["with_spaces"]; got != withSpaces[c.name] {
 			t.Errorf("%s: %v parkings with spaces inside, want %v", c.name, got, withSpaces[c.name])

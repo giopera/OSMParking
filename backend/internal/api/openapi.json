@@ -9,7 +9,7 @@
     "/v1/parkings": {
       "get": {
         "summary": "Parkings in a bounding box",
-        "description": "GeoJSON. Above `limit` objects the answer is a grid of clusters (`clustered: true`): `counts` has the number of objects per `kind|reserved,reserved|vehicle|state`; `state` is `problems`, `notes` or empty, `vehicle` is empty for equipment. A point has `flags` when it has problems, and `notes` when it is fine but could be better.",
+        "description": "GeoJSON. Above `limit` objects the answer is a grid of clusters (`clustered: true`): `counts` has the number of objects per `kind|reserved,reserved|vehicle|state`; `state` is `problems`, `notes` or empty, `vehicle` is empty for equipment; parkings with single spaces mapped inside have `|spaces` at the end, and `has_spaces` when they are points. A point has `flags` when it has problems, and `notes` when it is fine but could be better.",
         "parameters": [
           {
             "name": "bbox",
