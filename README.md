@@ -129,7 +129,7 @@ shown. When something changes, the objects around it are checked again.
 
 ## Open data of the towns
 
-The tab "Dati Aperti" has 66 datasets of 48 towns and a region: bicycle racks, car parks,
+The tab "Dati Aperti" has 67 datasets of 49 towns and a region: bicycle racks, car parks,
 disabled and motorcycle spaces, ticket machines. They are listed in `internal/opendata/sources.go`, with
 their licence. The worker reads each one once a day from the site of the publisher; two of
 Turin, published only as shapefiles in 7z archives, are in `internal/opendata/static/`.

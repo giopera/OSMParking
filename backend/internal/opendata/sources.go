@@ -230,6 +230,13 @@ var Sources = []Source{
 			return Place{Name: title(name), Capacity: r.int("stalli"), Facts: r.facts("tipolo", "Tipo")},
 				strings.HasPrefix(name, "PARCHEGGIO ") || strings.HasPrefix(name, "PARK ")
 		})},
+	{Key: "genova-interscambio", Title: "Parcheggi di Interscambio", Town: "Genova", Publisher: "Comune di Genova", Kind: Car, Partial: true,
+		URL: "https://mappe.comune.genova.it/geoserver/SITGEO/wfs?service=WFS&version=2.0.0&request=GetFeature" +
+			"&typeNames=SITGEO:V_MOB_PARKS_INTERSCAMBIO&outputFormat=application/json&srsName=EPSG:4326",
+		Page: "https://geodati.gov.it/geoportal-catalog/rest/metadata/item/c_d969%3A2650be84-5f7b-4af1-9fe6-d9d3db477a7e/html", Licence: ccby,
+		parse: geoJSON(func(r row) (Place, bool) {
+			return Place{Ref: r.str("ID"), Name: title(r.str("NOME")), Capacity: r.int("NUMERO_STALLI")}, true
+		})},
 	{Key: "arezzo-scambiatori", Title: "Parcheggi Scambiatori", Town: "Arezzo", Publisher: "Comune di Arezzo", Kind: Car, Partial: true,
 		URL:  "https://sit.comune.arezzo.it/metarepo2/api/datasets/nodi_strategici/resources/340/GeoJSON",
 		Page: national + "52200ec7-eab5-442f-a558-728055ea25a7", Licence: ccby, SRID: 3003,
