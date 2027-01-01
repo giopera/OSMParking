@@ -165,7 +165,7 @@ func sync(ctx context.Context, cfg *config.Config, tx pgx.Tx) (bool, error) {
 	}
 	// `area` is where something changed, before and after; `dirty` the parkings to check.
 	if _, err := tx.Exec(ctx, `
-		CREATE TEMP TABLE read (osm_type char(1), osm_id bigint) ON COMMIT DROP;
+		CREATE TEMP TABLE read (osm_type char(1), osm_id bigint, PRIMARY KEY (osm_type, osm_id)) ON COMMIT DROP;
 		CREATE TEMP TABLE put (osm_type char(1), osm_id bigint, vehicle smallint, kind smallint, reserved smallint, capacity integer,
 			disabled integer, level smallint, show smallint, checks smallint, tag_flags integer) ON COMMIT DROP;
 		CREATE TEMP TABLE put_facility (osm_type char(1), osm_id bigint, kind smallint) ON COMMIT DROP;
