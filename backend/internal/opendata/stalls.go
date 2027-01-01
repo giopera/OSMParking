@@ -2,13 +2,14 @@ package opendata
 
 import (
 	"math"
-	"strings"
+	"slices"
 )
 
 // stalls reads a list of single spaces drawn as areas (GeoJSON geometries in a
 // JSON array), and puts together those of one type that are side by side:
-// a row of 12 motorcycle spaces is one parking.
-func stalls(column, value string, gap float64) func([]byte) ([]Place, error) {
+// a row of 12 motorcycle spaces is one parking. Those with less than least
+// spaces are left out.
+func stalls(column string, gap float64, least int, values ...string) func([]byte) ([]Place, error) {
 	return func(b []byte) ([]Place, error) {
 		var rows []struct {
 			Geom *geometry `json:"the_geom"`
@@ -22,12 +23,15 @@ func stalls(column, value string, gap float64) func([]byte) ([]Place, error) {
 		}
 		var shapes [][][2]float64
 		for i, r := range rows {
-			if v := r.Geom.vertices(); strings.EqualFold(kinds[i].str(column), value) && len(v) > 0 {
+			if v := r.Geom.vertices(); slices.Contains(values, kinds[i].str(column)) && len(v) > 0 {
 				shapes = append(shapes, v)
 			}
 		}
 		var out []Place
 		for _, group := range groups(shapes, gap) {
+			if len(group) < least {
+				continue
+			}
 			var x, y float64
 			for _, i := range group {
 				cx, cy := centre(shapes[i])

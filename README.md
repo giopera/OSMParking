@@ -129,7 +129,7 @@ shown. When something changes, the objects around it are checked again.
 
 ## Open data of the towns
 
-The tab "Dati Aperti" has 52 datasets of 35 towns and a region: bicycle racks, car parks,
+The tab "Dati Aperti" has 66 datasets of 48 towns and a region: bicycle racks, car parks,
 disabled and motorcycle spaces, ticket machines. They are listed in `internal/opendata/sources.go`, with
 their licence. The worker reads each one once a day from the site of the publisher; two of
 Turin, published only as shapefiles in 7z archives, are in `internal/opendata/static/`.
@@ -154,7 +154,10 @@ There are no common ids, so the match is only by type and distance: `near` can b
 racks are close to each other. The distances were chosen by comparing the same datasets moved
 150 m away, which shows how many places match by chance.
 
-Only CC0 and IODL 2.0 datasets offer their number of spaces for OSM. CC BY 4.0 needs a
+Bergamo and Cremona publish every single space: neighbours less than 1.5 m apart become one parking,
+and car spaces only from five together on.
+
+Only public domain (CC0) and IODL 2.0 datasets offer their number of spaces for OSM. CC BY 4.0 needs a
 [waiver](https://blog.openstreetmap.org/2017/03/17/use-of-cc-by-data/) from the publisher: for
 those the page only says where to look.
 

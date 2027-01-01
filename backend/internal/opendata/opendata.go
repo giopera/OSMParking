@@ -61,6 +61,8 @@ var (
 	ccby = Licence{"CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/deed.it", false}
 	cc0  = Licence{"CC0 1.0", "https://creativecommons.org/publicdomain/zero/1.0/deed.it", true}
 	iodl = Licence{"IODL 2.0", "https://www.dati.gov.it/iodl/2.0/", true}
+	// Written so in the catalogue, without a licence.
+	public = Licence{"Pubblico Dominio", "https://creativecommons.org/publicdomain/mark/1.0/deed.it", true}
 )
 
 // Source is a dataset.
