@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/charmap"
 )
 
 // row is a record of any format: GeoJSON properties, a JSON object or a CSV line.
@@ -26,7 +29,7 @@ func (r row) str(key string) string {
 		s = strings.TrimSuffix(v.String(), ".0")
 	}
 	switch strings.ToUpper(s) {
-	case "ND", "N.D.", "SNC", "S.N.C.", "-", "NESSUNA", "NULL":
+	case "ND", "N.D.", "N_D", "SNC", "S.N.C.", "-", "NESSUNA", "NULL":
 		return ""
 	}
 	return s
@@ -87,19 +90,18 @@ func unzip(b []byte) ([]byte, error) {
 	}
 	for _, f := range z.File {
 		if strings.HasSuffix(strings.ToLower(f.Name), "json") {
-			r, err := f.Open()
-			if err != nil {
-				return nil, err
-			}
-			defer r.Close()
-			out, err := io.ReadAll(io.LimitReader(r, maxSize+1))
-			if err == nil && len(out) > maxSize {
-				err = errors.New("file too large")
-			}
-			return out, err
+			return content(f)
 		}
 	}
 	return nil, errors.New("no GeoJSON in the archive")
+}
+
+// utf8Text is a text in UTF-8: the files that are not come from Windows.
+func utf8Text(b []byte) []byte {
+	if !utf8.Valid(b) {
+		b, _ = charmap.Windows1252.NewDecoder().Bytes(b) // every byte has a character
+	}
+	return b
 }
 
 func decode(b []byte, v any) error {
@@ -199,7 +201,7 @@ func records(f func(row) (Place, bool)) func([]byte) ([]Place, error) {
 // the separator is the most frequent one.
 func table(f func(row) (Place, bool)) func([]byte) ([]Place, error) {
 	return func(b []byte) ([]Place, error) {
-		b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
+		b = utf8Text(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf")))
 		head, _, _ := bytes.Cut(b, []byte("\n"))
 		r := csv.NewReader(bytes.NewReader(b))
 		r.LazyQuotes, r.FieldsPerRecord = true, -1
@@ -237,8 +239,9 @@ func collect(rows []row, f func(row) (Place, bool)) []Place {
 	return out
 }
 
-// at sets the position from two columns.
-func at(p Place, r row, lon, lat string) (Place, bool) {
+// at sets the position from two columns. The place is left out when one of the
+// conditions is false.
+func at(p Place, r row, lon, lat string, conditions ...bool) (Place, bool) {
 	p.X, p.Y = r.float(lon), r.float(lat)
-	return p, true
+	return p, !slices.Contains(conditions, false)
 }

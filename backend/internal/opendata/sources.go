@@ -3,8 +3,10 @@ package opendata
 import (
 	"cmp"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -15,7 +17,10 @@ const (
 	trentino  = "https://dati.trentino.it/dataset/"
 	milano    = "https://dati.comune.milano.it/dataset/"
 	brescia   = "https://raw.githubusercontent.com/BresciaMobilita/Open-Data/refs/heads/main/Sosta/"
-	torino    = "https://www.dati.gov.it/view-dataset/dataset?id="
+	national  = "https://www.dati.gov.it/view-dataset/dataset?id="
+	ferrara   = "https://sit.comune.fe.it/geoserverckan/Ferrara/"
+	veneto    = "https://dati.veneto.it/"
+	google    = "https://docs.google.com/spreadsheets/d/e/"
 	roma      = "https://dati.comune.roma.it/catalog/"
 )
 
@@ -62,9 +67,26 @@ var Sources = []Source{
 				Facts: r.facts("tipologia", "Tipo", "stato_uso", "Stato")}, r, "longitude", "latitude")
 		})},
 	{Key: "torino-rastrelliere", Title: "Rastrelliere per Biciclette", Town: "Torino", Publisher: "Comune di Torino", Kind: Bicycle,
-		File: "torino-rastrelliere.csv", Page: torino + "d3a225a6-83bb-429e-affd-2f3340843504", Licence: ccby, SRID: 3003, AsOf: "2018",
+		File: "torino-rastrelliere.csv", Page: national + "d3a225a6-83bb-429e-affd-2f3340843504", Licence: ccby, SRID: 3003, AsOf: "2018",
 		parse: table(func(r row) (Place, bool) {
 			return at(Place{Address: address(r.str("via"), r.str("civico")), Facts: r.facts("archi", "Archi")}, r, "x", "y")
+		})},
+	{Key: "ferrara-rastrelliere", Title: "Rastrelliere Portabici", Town: "Ferrara", Publisher: "Comune di Ferrara", Kind: Bicycle,
+		URL: wfs("Rastrelliere_portabici_preview", "Ferrara"), Page: "https://dati.comune.fe.it/dataset/rastrelliere-portabici", Licence: ccby, SRID: 25832,
+		parse: geoJSON(func(r row) (Place, bool) {
+			r["stato"] = strings.ToLower(r.str("STATO"))
+			if r.str("PUBBLICO") == "NO" {
+				r["uso"] = "privato"
+			}
+			return Place{Capacity: r.int("NUMERO_STA"), Address: address(r.str("VIA"), ""),
+				Facts: r.facts("NOTE", "Dove", "uso", "Uso", "stato", "Stato")}, true
+		})},
+	{Key: "vicenza-rastrelliere", Title: "Rastrelliere per Biciclette", Town: "Vicenza", Publisher: "Comune di Vicenza", Kind: Bicycle,
+		URL:  veneto + "sites/default/files/metadata_updfile/Rastrelliere.zip", // the CSV has no positions
+		Page: veneto + "opendata/Rastrelliere_per_il_parcheggio_delle_biciclette_nel_territorio_comunale_di_Vicenza", Licence: ccby,
+		parse: shapefile(func(r row) (Place, bool) {
+			return Place{Ref: r.str("gid"), Capacity: r.int("n_posti"),
+				Facts: r.facts("collocazio", "Dove", "orientamen", "Disposizione", "stato_cons", "Stato")}, true
 		})},
 
 	// Car parks. The towns list only their own or the paid ones.
@@ -122,6 +144,54 @@ var Sources = []Source{
 			return at(Place{Name: r.str("aree_sosta_blu"), Capacity: r.int("posti_auto"),
 				Facts: r.facts("numero_parcometri", "Parcometri")}, r, "longitudine", "latitudine")
 		})},
+	{Key: "torino-parcheggi", Title: "Parcheggi in Struttura", Town: "Torino", Publisher: "5T", Kind: Car, Partial: true,
+		URL: "https://opendata.5t.torino.it/get_pk", Page: national + "332df098-907c-4468-bf07-d2d01cfe591b", Licence: iodl, parse: garages},
+	{Key: "ferrara-parcheggi", Title: "Parcheggi Pubblici", Town: "Ferrara", Publisher: "Comune di Ferrara", Kind: Car, Partial: true,
+		URL: wfs("2h_Parcheggi_pubblici_preview", "Ferrara"), Page: "https://dati.comune.fe.it/dataset/2h-parcheggi-pubblici", Licence: ccby, SRID: 3003,
+		parse: geoJSON(func(r row) (Place, bool) {
+			name := capital(strings.ReplaceAll(r.str("DESCRIZION"), "_", " "))
+			bicycles := strings.Contains(name, "biciclette")
+			if name == "Parcheggio" {
+				name = ""
+			}
+			p := Place{Name: name, Address: join(", ", address(r.str("INDIRIZZO"), ""), r.str("LOCALITA"))}
+			if r.str("SOTTOTIPO") == "INTERSCAMBIO" { // the others are markets
+				p.Facts = [][2]string{{"Tipo", "interscambio"}}
+			}
+			return p, !bicycles
+		})},
+	{Key: "prato-parcheggi", Title: "Aree di Parcheggio", Town: "Prato", Publisher: "Comune di Prato", Kind: Car, Partial: true,
+		URL:  "https://odn.comune.prato.it/dataset/eed97a92-21bf-4411-aa51-bb796be3b278/resource/3f251722-95e7-4b6e-99d3-f6d2b03befe5/download/piazzalieareediparcheggio.zip",
+		Page: national + "4e54e58b-2ad3-4542-830f-816f58580ea1", Licence: ccby,
+		parse: shapefile(pratoParking)},
+	{Key: "matera-parcheggi", Title: "Parcheggi e Posti Auto", Town: "Matera", Publisher: "Comune di Matera", Kind: Car, Partial: true, AsOf: "2018",
+		URL:  google + "2PACX-1vQx6xLrbSZIrZx0p3n7Tjy3nnkxp_gVRRMW8s8KZilYs3Qkz-LwHXYWjpCaoQApjQSfOxpn6hhqaMbn/pub?output=csv",
+		Page: national + "1121b358-3131-4dda-915e-ca24ad6142d6", Licence: ccby,
+		parse: table(func(r row) (Place, bool) {
+			r["tipologia"] = strings.ToLower(r.str("tipologia"))
+			return at(Place{Name: title(r.str("denominazione")), Capacity: r.int("posti al coperto") + r.int("posti in superficie"),
+				Address: address(r.str("ubicazione"), ""), Facts: r.facts("tipologia", "Tipo", "posti per disabili", "Posti per disabili")}, r, "lon", "lat",
+				!strings.Contains(strings.ToUpper(r.str("denominazione")), "CAMPER"))
+		})},
+	{Key: "emilia-romagna-sentieri", Title: "Parcheggi Vicino ai Sentieri", Town: "Emilia-Romagna", Publisher: "Regione Emilia-Romagna", Kind: Car, Partial: true,
+		URL: "https://servizigis.regione.emilia-romagna.it/wfs/rete_escursionistica?service=WFS&version=2.0.0&request=GetFeature" +
+			"&typeNames=portale_rete_escursionistica:Parcheggio&srsName=urn:ogc:def:crs:EPSG::4326&outputFormat=GEOJSON",
+		Page: national + "ad475ddf-7042-4c32-ac94-bb9b3aa9b4f6", Licence: ccby,
+		parse: geoJSON(func(r row) (Place, bool) { return Place{Ref: r.str("ID_POI")}, true })},
+	// Towns around Vicenza, on the portal of Regione Veneto.
+	townParkings("valdagno", "Valdagno", "Comune-di-Valdagno---Parcheggi", "4391f986-d94c-47f2-919b-86febdc3a1ca"),
+	townParkings("malo", "Malo", "Comune-di-Malo---Parcheggi", "0cea703a-f55c-4c36-b8ca-3608f21be1d0"),
+	townParkings("monte-di-malo", "Monte di Malo", "Comune-di-Monte-di-Malo---Parcheggi", "487dceca-0241-4a46-9302-dd1e9402793b"),
+	townParkings("schio", "Schio", "Comune-di-Schio---Parcheggi", "2bdb2555-2a24-49a0-af1d-a6eff9236f00"),
+	townParkings("isola-vicentina", "Isola Vicentina", "Comune-di-Isola-Vicentina---Parcheggi", "e4d0342e-1cb1-40cf-a7c5-4c9aa441122e"),
+	townParkings("bassano", "Bassano del Grappa", "Parcheggi-nel-comune-di-Bassano-del-Grappa", "aa8e849e-d226-4e3a-bbd1-10ee8062183f"),
+	townParkings("marostica", "Marostica", "Parcheggi-nel-Comune-di-Marostica", "647273c0-e8a0-48b4-98c5-970752e78f47"),
+	townParkings("mussolente", "Mussolente", "Parcheggi-nel-Comune-di-Mussolente", "5001be1c-cda4-4d01-bb7e-7b99d4a319ec"),
+	townParkings("pove", "Pove del Grappa", "Parcheggi-nel-Comune-di-Pove-del-Grappa", "acdc7b65-06f8-49a9-b629-f790fd9a591d"),
+	townParkings("pianezze", "Pianezze", "Parcheggi-nel-Comune-di-Pianezze", "ad2de4fc-37ec-41bb-88b6-142df4727419"),
+	townParkings("cartigliano", "Cartigliano", "Parcheggi-nel-comune-di-Cartigliano", "b5b17005-7f36-47e7-b363-d66422853cf9"),
+	townParkings("colceresa", "Colceresa", "Parcheggi-pubblici-del-Comune-di-Colceresa", "652ee993-c3dc-42d2-a385-b7a608343f72"),
+	townParkings("tezze", "Tezze sul Brenta", "Parcheggi-di-Tezze-sul-Brenta", "99b27de1-a853-4c3f-b6d5-e6b5663255e7"),
 
 	// Spaces for disabled people.
 	{Key: "bologna-disabili", Title: "Posti per Disabili", Town: "Bologna", Publisher: "Comune di Bologna", Kind: Disabled,
@@ -132,7 +202,7 @@ var Sources = []Source{
 			return Place{Capacity: r.int("numero"), Address: address(title(r.str("via")), r.str("civico")), Facts: r.facts("disposti", "Disposizione")}, true
 		})},
 	{Key: "torino-disabili", Title: "Posti per Disabili", Town: "Torino", Publisher: "Comune di Torino", Kind: Disabled,
-		File: "torino-disabili.csv", Page: torino + "d4322ee8-574a-4f6c-bbcc-38bcefaec669", Licence: ccby, SRID: 3003, AsOf: "maggio 2019",
+		File: "torino-disabili.csv", Page: national + "d4322ee8-574a-4f6c-bbcc-38bcefaec669", Licence: ccby, SRID: 3003, AsOf: "maggio 2019",
 		parse: table(func(r row) (Place, bool) {
 			return at(Place{Ref: r.str("id"), Capacity: r.int("posti"), Address: address(r.str("via"), r.str("civico"))}, r, "x", "y")
 		})},
@@ -140,13 +210,13 @@ var Sources = []Source{
 		URL: socrata("xp57-9ch7"), Page: lombardia + "d/xp57-9ch7", Licence: iodl, parse: stalls("sigla", "H", 1.5)},
 	{Key: "livorno-disabili", Title: "Posti per Disabili", Town: "Livorno", Publisher: "Comune di Livorno", Kind: Disabled,
 		URL:  "https://livornosit.ldpgis.it/metarepo2/api/datasets/parcheggi_riservati_disabili/download",
-		Page: torino + "727a7ba2-f043-47ca-b6f0-8576a19539c6", Licence: ccby, SRID: 3003,
+		Page: national + "727a7ba2-f043-47ca-b6f0-8576a19539c6", Licence: ccby, SRID: 3003,
 		parse: geoJSON(func(r row) (Place, bool) {
 			return Place{Address: address(r.str("indirizzo"), r.str("civ. rif."))}, true
 		})},
 	{Key: "cesena-disabili", Title: "Posti per Disabili", Town: "Cesena", Publisher: "Comune di Cesena", Kind: Disabled,
 		URL:  "https://servizisit.unionevallesavio.it/geonextservices/gnsvcopendata/csv/1/OD_SOSTA_DISABILI_SDO",
-		Page: torino + "4328efcd-5621-4d07-9184-f8f3daabb379", Licence: ccby, SRID: 25832,
+		Page: national + "4328efcd-5621-4d07-9184-f8f3daabb379", Licence: ccby, SRID: 25832,
 		parse: table(func(r row) (Place, bool) {
 			var g geometry
 			if json.Unmarshal([]byte(r.str("shape")), &g) != nil {
@@ -168,6 +238,30 @@ var Sources = []Source{
 			return at(Place{Ref: r.str("id_area"), Capacity: r.int("stalli"),
 				Address: address(join(" ", r.str("toponimo"), r.str("indirizzo")), r.str("civico"))}, r, "longitude", "latitude")
 		})},
+	{Key: "verona-disabili", Title: "Posti per Disabili", Town: "Verona", Publisher: "Comune di Verona", Kind: Disabled,
+		URL: veneto + "export/csv/Comune-di-Verona---Sosta-Riservata-Invalidi.csv", Page: national + "c96b360d-1118-4daa-9022-063b336c768d", Licence: ccby,
+		parse: table(func(r row) (Place, bool) {
+			note := strings.ToLower(r.str("note_aggiu"))
+			return at(Place{Ref: r.str("id_stallo"), Capacity: 1}, r, "longitudine", "latitudine",
+				!strings.Contains(note, "revocat") && !strings.Contains(note, "abrogat") && !strings.Contains(note, "personalizzato"))
+		})},
+	{Key: "ferrara-disabili", Title: "Posti per Disabili", Town: "Ferrara", Publisher: "Comune di Ferrara", Kind: Disabled,
+		URL:  wfs("Aree_di_sosta_disabili_generiche_attive_preview", "Ferrara_public"),
+		Page: "https://dati.comune.fe.it/dataset/aree-di-sosta-disabili-generiche-attive", Licence: ccby, SRID: 3003,
+		parse: geoJSON(func(r row) (Place, bool) {
+			p := Place{Ref: r.str("gid"), Address: address(r.str("via"), r.str("num")+strings.ToLower(r.str("esp"))), Facts: [][2]string{}}
+			if layout := map[string]string{"P": "a pettine", "L": "in linea", "S": "a spina"}[strings.TrimSuffix(r.str("disp"), " doppia")]; layout != "" {
+				p.Facts = append(p.Facts, [2]string{"Disposizione", layout})
+			}
+			return p, true
+		})},
+	{Key: "lecce-disabili", Title: "Posti per Disabili", Town: "Lecce", Publisher: "Comune di Lecce", Kind: Disabled, AsOf: "2016",
+		// The sheet behind the short link of the catalogue, without its columns of internal notes.
+		URL:  "https://docs.google.com/spreadsheets/d/1m9pMNpSDgdzw1X_Yw7uO9Pm7zhMUhz9hZb0a1hcjq4s/gviz/tq?gid=0&tqx=out:csv&tq=select+A,B,C+where+B+is+not+null+and+not+D+contains+'eliminata'",
+		Page: national + "e6c50e99-4263-4b41-b0e9-1935f4b66534", Licence: ccby,
+		parse: table(func(r row) (Place, bool) {
+			return at(Place{Address: index(r.str("name"))}, r, "longitude", "latitude")
+		})},
 
 	// Motorcycles.
 	{Key: "bergamo-moto", Title: "Posti per Moto", Town: "Bergamo", Publisher: "Comune di Bergamo", Kind: Motorcycle,
@@ -186,6 +280,95 @@ var Sources = []Source{
 		parse: table(func(r row) (Place, bool) {
 			return at(Place{Ref: r.str("numero parcometro"), Name: r.str("numero parcometro"), Address: r.str("nome parcometro")}, r, "longitudine", "latitudine")
 		})},
+	{Key: "lecce-parcometri", Title: "Parcometri", Town: "Lecce", Publisher: "Comune di Lecce", Kind: Meter, AsOf: "2017",
+		URL:  "https://dati.comune.lecce.it/dataset/e147ab0a-e111-4f4f-bbb6-e23e64b4160d/resource/3fb8ceed-5d82-4672-820e-8f4855d40da3/download/parcometricittdilecce1.geojson",
+		Page: national + "0eebc66b-ff65-409e-a532-ca313d3b36e2", Licence: ccby,
+		parse: geoJSON(func(r row) (Place, bool) {
+			r["Zona"] = strings.TrimPrefix(r.str("Zona"), "Zona ")
+			return Place{Ref: r.str("Parcometro"), Name: r.str("Parcometro"), Address: join(", ", join(" ", r.str("Toponimo"), r.str("Indirizzo")), r.str("note")),
+				Facts: r.facts("Tariffa (€/h)", "Tariffa oraria", "Zona", "Zona")}, true
+		})},
+	{Key: "trani-parcometri", Title: "Parcometri", Town: "Trani", Publisher: "Comune di Trani", Kind: Meter,
+		URL:  "https://dati.puglia.it/ckan/dataset/09e03439-c65a-4247-8abe-ed076f6aa651/resource/81757e5d-09f5-4430-86bf-769f5564d943/download/parcometri_trani.csv",
+		Page: "https://dati.puglia.it/ckan/dataset/09e03439-c65a-4247-8abe-ed076f6aa651", Licence: ccby,
+		parse: table(func(r row) (Place, bool) {
+			return at(Place{Ref: r.str("matricola"), Name: r.str("matricola"), Address: address(r.str("toponimo"), r.str("civico"))}, r, "longitudine", "latitudine")
+		})},
+	{Key: "martina-franca-parcometri", Title: "Parcometri", Town: "Martina Franca", Publisher: "Comune di Martina Franca", Kind: Meter, AsOf: "2019",
+		URL:  google + "2PACX-1vS5ii-fNkcq816_rrMcg822u7D5Oceh-ITNGdq2AuJCcJ3nTEJWq3CszK2A7yvuCe0p4I4LhbNcqZMk/pub?gid=0&single=true&output=csv",
+		Page: national + "25ab8aaf-cf18-4a79-9cfe-788db9749fa2", Licence: ccby,
+		parse: table(func(r row) (Place, bool) {
+			return at(Place{Ref: r.str("n"), Address: address(r.str("ubicazione"), r.str("civico")), Facts: r.facts("settore", "Settore")}, r, "lon", "lat")
+		})},
+}
+
+// pratoParking leaves out the squares where cars happen to park and the private
+// parkings, which are in the same list.
+func pratoParking(r row) (Place, bool) {
+	where, ok := strings.CutPrefix(r.str("topo_int"), "Area di parcheggio ")
+	where, private := strings.CutPrefix(where, "privata ")
+	where, open := strings.CutPrefix(where, "uso pubblico ")
+	name := r.str("note")
+	if !strings.HasPrefix(name, "Parcheggio ") || strings.HasPrefix(name, "Parcheggio privato") {
+		name = ""
+	}
+	return Place{Name: name, Address: capital(strings.TrimPrefix(where, "su "))}, ok && (!private || open) && r.str("tipo") != "p_c"
+}
+
+// wfs is a layer of the map server of Ferrara.
+func wfs(layer, space string) string {
+	return ferrara + layer + "/wfs?service=WFS&version=1.3.0&request=GetFeature&outputFormat=application/json&typeName=" + space + ":" + layer
+}
+
+// townParkings are the car parks of a town of the province of Vicenza: they all
+// use one of two tables.
+func townParkings(key, town, file, page string) Source {
+	return Source{Key: key + "-parcheggi", Title: "Parcheggi", Town: town, Publisher: "Comune di " + town, Kind: Car, Partial: true, AsOf: "2022",
+		URL: veneto + "export/csv/" + file + ".csv", Page: national + page, Licence: ccby,
+		parse: table(func(r row) (Place, bool) {
+			name := join("", r.str("nome_struttura"), r.str("titolo"), r.str("nome"))
+			if before, after, ok := strings.Cut(name, " - "); ok && strings.HasPrefix(strings.ToLower(town), strings.ToLower(before)) { // "Pove - Piazzale degli alpini"
+				name = capital(after)
+			}
+			return at(Place{Ref: r.str("id"), Name: name, Address: address(r.str("indirizzo"), r.str("civico")),
+				Capacity: max(r.int("posti_totale"), r.int("posti_totali"), r.int("numero_posti")),
+				Facts: append(positive(r, "posti_a_pagamento", "A pagamento", "posti_con_disco_orario", "Con disco orario", "posti_liberi", "Liberi", "posti_disabili", "Per disabili"),
+					r.facts("note", "Note")...)}, r, "longitudine", "latitudine")
+		})}
+}
+
+// positive are the facts that are numbers above 0.
+func positive(r row, pairs ...string) [][2]string {
+	out := [][2]string{}
+	for _, f := range r.facts(pairs...) {
+		if f[1] != "0" {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// garages reads the list of Turin, which also has the free spaces of the moment.
+func garages(b []byte) ([]Place, error) {
+	var d struct {
+		List []struct {
+			ID    string  `xml:"ID,attr"`
+			Name  string  `xml:",attr"`
+			Total int     `xml:",attr"`
+			Lat   float64 `xml:"lat,attr"`
+			Lon   float64 `xml:"lng,attr"`
+		} `xml:"PK_data"`
+	}
+	if err := xml.Unmarshal(b, &d); err != nil {
+		return nil, err
+	}
+	var out []Place
+	for _, g := range d.List {
+		if !strings.Contains(g.Name, "CAMPER") {
+			out = append(out, Place{Ref: g.ID, X: g.Lon, Y: g.Lat, Name: title(g.Name), Capacity: g.Total})
+		}
+	}
+	return out, nil
 }
 
 func socrata(id string) string { return lombardia + "resource/" + id + ".json?$limit=50000" }
@@ -257,6 +440,21 @@ func address(street, number string) string {
 		number = ""
 	}
 	return join(", ", street, number)
+}
+
+var indexed = regexp.MustCompile(`^([^,]+),\s*(.*?)[,\s]*\b(VIA|VIALE|PIAZZA|PIAZZALE|PIAZZETTA|CORSO|LARGO|VICO|VICOLO)\b[,\s]*(.*)$`)
+
+// index puts an address of an alphabetical list, "ARGENTO, G. VIA 14", in order.
+func index(s string) string {
+	m := indexed.FindStringSubmatch(s)
+	if m == nil {
+		return title(s)
+	}
+	street := title(join(" ", m[3], m[2], m[1]))
+	if strings.HasPrefix(m[4], "(") { // "ABRUZZI, VIA (Parcheggi scuola Ammirato)"
+		return street + " " + m[4]
+	}
+	return join(", ", street, title(m[4]))
 }
 
 // Words that stay lower case inside an address or a name.

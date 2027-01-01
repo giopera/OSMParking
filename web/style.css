@@ -35,7 +35,10 @@
 .popup table.compare :is(td, th + th) { text-align: right; font-variant-numeric: tabular-nums; }
 .popup table.compare td { font-weight: 600; }
 
-@media (max-width: 1000px) { .town > summary { min-height: 44px; } }
+@media (max-width: 1000px) { .town > summary, #sources > summary { min-height: 44px; align-content: center; } }
+#sources > summary { cursor: pointer; }
+#sources ul { margin: 6px 0 0; padding-left: 18px; }
+#sources li { margin: 0 0 4px; }
 
 /* ---------- tema scuro */
 [data-theme="dark"] .popup .problems { background: #3a2115; color: #fdc9a5; }

@@ -106,7 +106,8 @@ func (s *Source) Fetch(ctx context.Context, client *http.Client, userAgent strin
 	if places, err = s.Parse(body); err != nil {
 		return nil, "", err
 	}
-	sum := sha256.Sum256(body)
+	// Not of the file: some have the time or the free spaces of the moment.
+	sum := sha256.Sum256(fmt.Appendf(nil, "%+v", places))
 	return places, fmt.Sprintf("%d:%s", Version, hex.EncodeToString(sum[:8])), nil
 }
 

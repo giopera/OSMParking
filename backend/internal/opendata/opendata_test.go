@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/binary"
+	"math"
 	"reflect"
 	"testing"
 )
@@ -67,6 +69,119 @@ func TestFormats(t *testing.T) {
 	}
 }
 
+// The tables of the towns around Vicenza, in Windows' encoding.
+func TestTownParkings(t *testing.T) {
+	got := parse(t, "malo-parcheggi", "\"ID\";\"Nome_struttura\";\"Indirizzo\";\"Civico\";\"Posti_a_pagamento\";\"Posti_liberi\";\"Posti_totale\";\"Note\";\"Longitudine\";\"Latitudine\";\r\n"+
+		"\"MLO12\";\"Parcheggio di via C\xe0 Serena\";\"VIA C\xc0 SERENA\";\"n.d.\";\"0\";\"4\";\"4\";\"n.d.\";\"11.422249\";\"45.653924\";\r\n")
+	want := []Place{{Ref: "MLO12", X: 11.422249, Y: 45.653924, Capacity: 4, Name: "Parcheggio di via Cà Serena", Address: "Via Cà Serena", Facts: [][2]string{{"Liberi", "4"}}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v", got)
+	}
+	got = parse(t, "pove-parcheggi", "titolo;id;latitudine;longitudine;numero_posti\n;;;;\nPove - Piazzale degli alpini;;45.799398;11.728422;105\n")
+	if len(got) != 1 || got[0].Name != "Piazzale degli alpini" || got[0].Capacity != 105 {
+		t.Errorf("%+v", got)
+	}
+}
+
+// Free spaces change all the time: the places, and so the hash, do not.
+func TestGarages(t *testing.T) {
+	got := parse(t, "torino-parcheggi", `<?xml version="1.0" encoding="utf-8"?><traffic_data xmlns="https://simone.5t.torino.it/ns/traffic_data.xsd">
+		<PK_data Name="D'AZEGLIO GALILEI" ID="4" status="1" Total="223" Free="120" lat="45.042894" lng="7.677542"/>
+		<PK_data Name="CAIO MARIO CAMPER" ID="9" Total="50" lat="45.03" lng="7.64"/></traffic_data>`)
+	want := []Place{{Ref: "4", X: 7.677542, Y: 45.042894, Capacity: 223, Name: "D'Azeglio Galilei", Facts: [][2]string{}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestShapefile(t *testing.T) {
+	le, be := binary.LittleEndian, binary.BigEndian
+	shp := make([]byte, 100)
+	record := func(body []byte) {
+		shp = be.AppendUint32(shp, 1)
+		shp = be.AppendUint32(shp, uint32(len(body)/2))
+		shp = append(shp, body...)
+	}
+	floats := func(b []byte, values ...float64) []byte {
+		for _, v := range values {
+			b = le.AppendUint64(b, math.Float64bits(v))
+		}
+		return b
+	}
+	record(floats(le.AppendUint32(nil, 1), 11.5, 45.5))                                                  // point
+	record(floats(le.AppendUint32(append(le.AppendUint32(nil, 8), make([]byte, 32)...), 1), 11.6, 45.6)) // points
+	area := le.AppendUint32(le.AppendUint32(append(le.AppendUint32(nil, 5), make([]byte, 32)...), 1), 5) // 1 part, 5 points
+	record(floats(le.AppendUint32(area, 0), 11, 45, 11, 45.002, 11.002, 45.002, 11.002, 45, 11, 45))     // area
+	record(le.AppendUint32(nil, 0))                                                                      // nothing
+	record(floats(le.AppendUint32(nil, 1), 11.5, 45.5))                                                  // deleted
+
+	table := []byte{3, 0, 0, 0, 5, 0, 0, 0, 32 + 3*32 + 1, 0, 1 + 3 + 2 + 5, 0}
+	table = append(table, make([]byte, 20)...)
+	for _, c := range []struct {
+		name string
+		size byte
+	}{{"GID", 3}, {"N_POSTI", 2}, {"ORIENTAMEN", 5}} {
+		d := make([]byte, 32)
+		copy(d, c.name)
+		d[11], d[16] = 'C', c.size
+		table = append(table, d...)
+	}
+	table = append(table, "\r"+"   1 5a 90\xb0"+"  1712     "+"   3 7     "+"   4 1     "+"*  5 9     "...)
+
+	pack := func(files map[string][]byte) string {
+		var b bytes.Buffer
+		z := zip.NewWriter(&b)
+		for name, body := range files {
+			f, _ := z.Create(name)
+			f.Write(body)
+		}
+		z.Close()
+		return b.String()
+	}
+	got := parse(t, "vicenza-rastrelliere", pack(map[string][]byte{"Rastrelliere.shp": shp, "Rastrelliere.dbf": table}))
+	want := []Place{
+		{Ref: "1", X: 11.5, Y: 45.5, Capacity: 5, Facts: [][2]string{{"Disposizione", "a 90°"}}},
+		{Ref: "17", X: 11.6, Y: 45.6, Capacity: 12, Facts: [][2]string{}},
+		{Ref: "3", X: 11.001, Y: 45.001, Capacity: 7, Facts: [][2]string{}},
+	}
+	for i := range got {
+		got[i].X, got[i].Y = math.Round(got[i].X*1e6)/1e6, math.Round(got[i].Y*1e6)/1e6
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v", got)
+	}
+
+	// A broken file is an error, not a crash.
+	for n := range shp {
+		if p, err := ByKey("vicenza-rastrelliere").Parse([]byte(pack(map[string][]byte{"a.shp": shp[:n], "a.dbf": table}))); err == nil {
+			t.Fatalf("shapes cut at %d: %v", n, p)
+		}
+	}
+	for n := range table {
+		if p, err := ByKey("vicenza-rastrelliere").Parse([]byte(pack(map[string][]byte{"a.shp": shp, "a.dbf": table[:n]}))); err == nil {
+			t.Fatalf("table cut at %d: %v", n, p)
+		}
+	}
+}
+
+func TestPrato(t *testing.T) {
+	for _, c := range []struct {
+		row  row
+		want string
+		ok   bool
+	}{
+		{row{"topo_int": "Area di parcheggio su Via Brasimone", "tipo": "a"}, "Via Brasimone", true},
+		{row{"topo_int": "Area di parcheggio tra Via Grancona e Via Bagatti", "tipo": "a"}, "Tra Via Grancona e Via Bagatti", true},
+		{row{"topo_int": "Area di parcheggio privata uso pubblico su Via del Gelso", "tipo": "p_a"}, "Via del Gelso", true},
+		{row{"topo_int": "Area di parcheggio privata su Via Firenze", "tipo": "a"}, "", false},
+		{row{"topo_int": "Piazzale della Corte", "tipo": "ped"}, "", false},
+	} {
+		if p, ok := pratoParking(c.row); ok != c.ok || ok && p.Address != c.want {
+			t.Errorf("%v: %+v %v", c.row, p, ok)
+		}
+	}
+}
+
 // Two motorcycle spaces side by side are one parking; the third is far, the
 // fourth is for cars.
 func TestStalls(t *testing.T) {
@@ -99,6 +214,17 @@ func TestNewestCSV(t *testing.T) {
 		{"name": "20270101 PARCOMETRI.csv", "format": "CSV", "url": "https://example.com/e"}]}}`))
 	if err != nil || url != "https://dati.comune.roma.it/catalog/c" {
 		t.Error(url, err)
+	}
+}
+
+func TestIndex(t *testing.T) {
+	for in, want := range map[string]string{
+		"ABRUZZI, VIA 2": "Via Abruzzi, 2", "ARGENTO, G. VIA 14": "Via G. Argento, 14", "D'OTRANTO, GUGLIELMOTTO, VIA 39": "Via Guglielmotto D'Otranto, 39",
+		"SIENA, PIAZZALE, 13": "Piazzale Siena, 13", "CORVAGLIA, L. VIA (Parco Tafuro)": "Via L. Corvaglia (Parco Tafuro)", "DEL DELFINO, 3": "Del Delfino, 3",
+	} {
+		if got := index(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
 	}
 }
 
