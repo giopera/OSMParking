@@ -178,6 +178,73 @@ var Sources = []Source{
 			"&typeNames=portale_rete_escursionistica:Parcheggio&srsName=urn:ogc:def:crs:EPSG::4326&outputFormat=GEOJSON",
 		Page: national + "ad475ddf-7042-4c32-ac94-bb9b3aa9b4f6", Licence: ccby,
 		parse: geoJSON(func(r row) (Place, bool) { return Place{Ref: r.str("ID_POI")}, true })},
+	{Key: "cremona-posti-auto", Title: "Posti Auto Liberi", Town: "Cremona", Publisher: "Comune di Cremona", Kind: Car, Partial: true,
+		URL: socrata("xywh-ie8f"), Page: lombardia + "d/xywh-ie8f", Licence: ccby, parse: stalls("tipo_area", 1.5, 5, "L")},
+	{Key: "bergamo-posti-auto", Title: "Posti Auto", Town: "Bergamo", Publisher: "Comune di Bergamo", Kind: Car, Partial: true, // free, for some time, paid
+		URL: socrata("xp57-9ch7"), Page: lombardia + "d/xp57-9ch7", Licence: iodl, parse: stalls("sigla", 1.5, 5, "L", "T", "P")},
+	{Key: "lecco-parcheggi-rosa", Title: "Parcheggi Rosa", Town: "Lecco", Publisher: "Comune di Lecco", Kind: Car, Partial: true,
+		URL: socrata("a6wg-fjc3"), Page: lombardia + "d/a6wg-fjc3", Licence: cc0,
+		parse: records(func(r row) (Place, bool) {
+			p := Place{Facts: r.facts("n_stalli", "Posti rosa")}
+			p.X, p.Y = centre(r.geometry("the_geom").vertices())
+			return p, true
+		})},
+	{Key: "berlingo-parcheggi", Title: "Parcheggi", Town: "Berlingo", Publisher: "Comune di Berlingo", Kind: Car, Partial: true,
+		URL: socrata("6tz3-p597"), Page: lombardia + "d/6tz3-p597", Licence: cc0,
+		parse: records(func(r row) (Place, bool) {
+			return at(Place{Address: location(r.str("ubicazione")), Facts: [][2]string{fee(r.str("gratuito") == "SI")}}, r, "longitude", "latitude")
+		})},
+	{Key: "toscolano-maderno-parcheggi", Title: "Parcheggi", Town: "Toscolano Maderno", Publisher: "Comune di Toscolano Maderno", Kind: Car, Partial: true,
+		URL: socrata("77uk-wzgp"), Page: lombardia + "d/77uk-wzgp", Licence: cc0,
+		parse: records(func(r row) (Place, bool) {
+			return at(Place{Ref: r.str("id_parcheggio"), Address: location(r.str("ubicazione"))}, r, "latitude", "longitude", // the other way round in the list
+				r.float("longitude") > 45.5) // one is 30 km south of the town
+		})},
+	{Key: "roma-interscambio", Title: "Parcheggi di Interscambio", Town: "Roma", Publisher: "Roma Capitale", Kind: Car, Partial: true,
+		URL: roma + "api/3/action/package_show?id=baee58ee-d3b5-4d40-a5b2-87f5875ef167", latest: newestCSV,
+		Page: roma + "dataset/baee58ee-d3b5-4d40-a5b2-87f5875ef167", Licence: ccby,
+		parse: table(func(r row) (Place, bool) {
+			p := Place{Name: title(r.str("nome")), Capacity: r.int("p_totali"), Address: r.str("indirizzo"), Facts: r.facts("tpl", "Trasporti", "tariffa", "Tariffa", "orario", "Orario")}
+			if n := r.int("p_disabili"); n > 0 {
+				p.Facts = append(p.Facts, [2]string{"Posti per disabili", fmt.Sprint(n)})
+			}
+			return at(p, r, "longitude", "latitude")
+		})},
+	{Key: "torino-abbonamento", Title: "Parcheggi in Abbonamento", Town: "Torino", Publisher: "Comune di Torino", Kind: Car, Partial: true, AsOf: "2016",
+		URL: "http://geoportale.comune.torino.it/geodati/zip/parcheggi_accesso_controllato_geo.zip", Page: national + "3584e21b-bc98-42d5-98f4-41ca7d500995", Licence: ccby, SRID: 3003,
+		parse: shapefile(func(r row) (Place, bool) { // the others are in torino-parcheggi
+			return Place{Ref: r.str("id_parcheg"), Name: title(r.str("denominazi")), Address: capital(r.str("ubicazione"))}, strings.HasPrefix(r.str("tipologia"), "AFFITTO")
+		})},
+	{Key: "faentina-parcheggi", Title: "Parcheggi Pubblici", Town: "Romagna Faentina", Publisher: "Unione della Romagna Faentina", Kind: Car, Partial: true,
+		URL: "https://apps.romagnafaentina.it/geoserver-next/Unione_Romagna_Faentina_public/parcheggi_pubblici_preview/wfs?service=WFS&version=1.3.0" +
+			"&request=GetFeature&typename=Unione_Romagna_Faentina_public:parcheggi_pubblici_preview&outputformat=application/json",
+		Page: national + "bbe1cbf4-cce8-4d60-abb5-97a3b42dc861", Licence: ccby, SRID: 3003,
+		parse: geoJSON(func(r row) (Place, bool) {
+			town := map[string]string{"039004": "Brisighella", "039005": "Casola Valsenio", "039006": "Castel Bolognese", "039010": "Faenza", "039015": "Riolo Terme", "039018": "Solarolo"}
+			return Place{Ref: r.str("id"), Address: town[r.str("COD_ISTAT")]}, true
+		})},
+	{Key: "reggio-emilia-parcheggi", Title: "Parcheggi del Piano Sosta", Town: "Reggio Emilia", Publisher: "Comune di Reggio Emilia", Kind: Car, Partial: true, AsOf: "2014",
+		URL: "https://opendata.comune.re.it/dataset/d4e04de5-4d5c-4a85-bbce-8ed9d1e52f87/resource/f55e7b06-5577-448c-b86b-9671108672fc/download/pianososta.zip", Page: national + "92030be7-2f25-467d-8fdd-67631fcda142", Licence: public, SRID: 3003,
+		parse: shapefile(func(r row) (Place, bool) { // the others are zones of many streets
+			name := strings.ToUpper(r.str("localizz"))
+			return Place{Name: title(name), Capacity: r.int("stalli"), Facts: r.facts("tipolo", "Tipo")},
+				strings.HasPrefix(name, "PARCHEGGIO ") || strings.HasPrefix(name, "PARK ")
+		})},
+	{Key: "arezzo-scambiatori", Title: "Parcheggi Scambiatori", Town: "Arezzo", Publisher: "Comune di Arezzo", Kind: Car, Partial: true,
+		URL:  "https://sit.comune.arezzo.it/metarepo2/api/datasets/nodi_strategici/resources/340/GeoJSON",
+		Page: national + "52200ec7-eab5-442f-a558-728055ea25a7", Licence: ccby, SRID: 3003,
+		parse: geoJSON(func(r row) (Place, bool) { return Place{}, r.str("descr") == "Parcheggi scambiatori" })},
+	{Key: "lecce-interscambio", Title: "Parcheggi di Interscambio", Town: "Lecce", Publisher: "Comune di Lecce", Kind: Car, Partial: true, AsOf: "2015",
+		URL:  "https://dati.comune.lecce.it/dataset/6f85e6f1-388e-4103-b899-de226340ccd3/resource/6b08de68-63c9-4113-a728-1de7adc3d083/download/pianosostadellacittadilecce.geojson",
+		Page: national + "a12e44e2-8d44-4da3-a784-6cc146f3f448", Licence: ccby,
+		parse: geoJSON(func(r row) (Place, bool) { // the others are zones of many streets
+			_, name, ok := strings.Cut(r.str("name"), " - ")
+			return Place{Name: title(name)}, ok && strings.HasPrefix(r.str("description"), "PARCHEGGIO INTERSCAMBIO")
+		})},
+	{Key: "rimini-parcheggi", Title: "Parcheggi Raggiungibili", Town: "Rimini", Publisher: "Comune di Rimini", Kind: Car, Partial: true,
+		URL:  "https://services3.arcgis.com/fk8H6ZIXghEo5UZA/arcgis/rest/services/parcheggi_raggiungibili/FeatureServer/0/query?where=1%3D1&outFields=*&f=geojson&outSR=4326",
+		Page: national + "31b5c331-b0fa-46f0-b086-43574d107595", Licence: ccby,
+		parse: geoJSON(func(r row) (Place, bool) { return Place{Ref: r.str("FID"), Name: r.str("nome")}, true })},
 	// Towns around Vicenza, on the portal of Regione Veneto.
 	townParkings("valdagno", "Valdagno", "Comune-di-Valdagno---Parcheggi", "4391f986-d94c-47f2-919b-86febdc3a1ca"),
 	townParkings("malo", "Malo", "Comune-di-Malo---Parcheggi", "0cea703a-f55c-4c36-b8ca-3608f21be1d0"),
@@ -207,7 +274,7 @@ var Sources = []Source{
 			return at(Place{Ref: r.str("id"), Capacity: r.int("posti"), Address: address(r.str("via"), r.str("civico"))}, r, "x", "y")
 		})},
 	{Key: "bergamo-disabili", Title: "Posti per Disabili", Town: "Bergamo", Publisher: "Comune di Bergamo", Kind: Disabled,
-		URL: socrata("xp57-9ch7"), Page: lombardia + "d/xp57-9ch7", Licence: iodl, parse: stalls("sigla", "H", 1.5)},
+		URL: socrata("xp57-9ch7"), Page: lombardia + "d/xp57-9ch7", Licence: iodl, parse: stalls("sigla", 1.5, 1, "H")},
 	{Key: "livorno-disabili", Title: "Posti per Disabili", Town: "Livorno", Publisher: "Comune di Livorno", Kind: Disabled,
 		URL:  "https://livornosit.ldpgis.it/metarepo2/api/datasets/parcheggi_riservati_disabili/download",
 		Page: national + "727a7ba2-f043-47ca-b6f0-8576a19539c6", Licence: ccby, SRID: 3003,
@@ -271,10 +338,20 @@ var Sources = []Source{
 		parse: table(func(r row) (Place, bool) {
 			return at(Place{Address: index(r.str("name"))}, r, "longitude", "latitude")
 		})},
+	{Key: "berlingo-disabili", Title: "Posti per Disabili", Town: "Berlingo", Publisher: "Comune di Berlingo", Kind: Disabled,
+		URL: socrata("k548-qax4"), Page: lombardia + "d/k548-qax4", Licence: cc0,
+		parse: records(func(r row) (Place, bool) {
+			return at(Place{Ref: r.str("id_area"), Capacity: r.int("stalli"), Address: location(r.str("ubicazione"))}, r, "longitude", "latitude")
+		})},
+	{Key: "ranzanico-disabili", Title: "Posti per Disabili", Town: "Ranzanico", Publisher: "Comune di Ranzanico", Kind: Disabled,
+		URL: socrata("dccx-a8k2"), Page: lombardia + "d/dccx-a8k2", Licence: cc0,
+		parse: records(func(r row) (Place, bool) {
+			return at(Place{Ref: r.str("id_area"), Capacity: r.int("stalli"), Address: location(r.str("ubicazione"))}, r, "longitude", "latitude")
+		})},
 
 	// Motorcycles.
 	{Key: "bergamo-moto", Title: "Posti per Moto", Town: "Bergamo", Publisher: "Comune di Bergamo", Kind: Motorcycle,
-		URL: socrata("xp57-9ch7"), Page: lombardia + "d/xp57-9ch7", Licence: iodl, parse: stalls("sigla", "M", 1.5)},
+		URL: socrata("xp57-9ch7"), Page: lombardia + "d/xp57-9ch7", Licence: iodl, parse: stalls("sigla", 1.5, 1, "M")},
 
 	// Ticket machines.
 	{Key: "roma-parcometri", Title: "Parcometri", Town: "Roma", Publisher: "Roma Capitale", Kind: Meter,
@@ -449,6 +526,27 @@ func address(street, number string) string {
 		number = ""
 	}
 	return join(", ", street, number)
+}
+
+// location is the address in the single column of some towns of Lombardy:
+// "BS,Berlingo,A799,Via,Roma,12,25030" or "Comune:RANZANICO, Indirizzo:VIA ROMA, Civico:1, ...".
+func location(s string) string {
+	parts := strings.Split(s, ",")
+	if len(parts) < 6 {
+		return capital(s)
+	}
+	if street, ok := strings.CutPrefix(strings.TrimSpace(parts[1]), "Indirizzo:"); ok {
+		return address(street, digits(strings.TrimPrefix(strings.TrimSpace(parts[2]), "Civico:")))
+	}
+	return address(strings.TrimSpace(parts[3])+" "+strings.TrimSpace(parts[4]), digits(strings.TrimSpace(parts[5])))
+}
+
+// digits leaves out what is not a house number: "/", "dato di prossimo caricamento".
+func digits(s string) string {
+	if s == "" || s[0] < '0' || s[0] > '9' {
+		return ""
+	}
+	return s
 }
 
 var indexed = regexp.MustCompile(`^([^,]+),\s*(.*?)[,\s]*\b(VIA|VIALE|PIAZZA|PIAZZALE|PIAZZETTA|CORSO|LARGO|VICO|VICOLO)\b[,\s]*(.*)$`)

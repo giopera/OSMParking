@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -198,6 +200,47 @@ func TestStalls(t *testing.T) {
 	got := parse(t, "bergamo-moto", "["+stall("M", "9.68", "9.68001")+","+stall("M", "9.68001", "9.68002")+","+stall("M", "9.681", "9.68101")+","+stall("L", "9.68002", "9.68003")+"]")
 	if len(got) != 2 || got[0].Capacity != 2 || got[1].Capacity != 1 || got[0].Ref != "9.68001,45.69001" {
 		t.Errorf("%+v", got)
+	}
+}
+
+func TestStallsLeast(t *testing.T) {
+	var rows []string
+	for i := range 7 { // five free spaces in a row, one for residents, one free on its own
+		kind, x := "L", 9.68+float64(i)*0.00001
+		if i == 5 {
+			kind = "R"
+		} else if i == 6 {
+			x += 0.001
+		}
+		rows = append(rows, fmt.Sprintf(`{"sigla": %q, "the_geom": {"type": "Polygon", "coordinates": [[[%f, 45.69], [%f, 45.69], [%f, 45.69002], [%f, 45.69]]]}}`, kind, x, x+0.00001, x+0.00001, x))
+	}
+	if got := parse(t, "bergamo-posti-auto", "["+strings.Join(rows, ",")+"]"); len(got) != 1 || got[0].Capacity != 5 {
+		t.Errorf("%+v", got)
+	}
+}
+
+func TestSmallTowns(t *testing.T) {
+	got := parse(t, "toscolano-maderno-parcheggi", `[{"id_parcheggio": "1", "ubicazione": "BS,Toscolano Maderno,L312,Viale,Marconi,dato di prossimo caricamento,25088", "latitude": "10.614142", "longitude": "45.641785"},
+		{"id_parcheggio": "8", "ubicazione": "", "latitude": "10.596597", "longitude": "45.363523"}]`)
+	if len(got) != 1 || got[0].X != 10.614142 || got[0].Address != "Viale Marconi" {
+		t.Errorf("%+v", got)
+	}
+	got = parse(t, "lecco-parcheggi-rosa", `[{"n_stalli": "2", "the_geom": {"type": "Point", "coordinates": [9.40127, 45.85491]}}]`)
+	if len(got) != 1 || got[0].X != 9.40127 || got[0].Capacity != 0 || len(got[0].Facts) != 1 {
+		t.Errorf("%+v", got)
+	}
+	got = parse(t, "faentina-parcheggi", `{"features": [{"properties": {"id": 7, "COD_ISTAT": "039018"}, "geometry": {"type": "Point", "coordinates": [1728600, 4908136]}}]}`)
+	if len(got) != 1 || got[0].Address != "Solarolo" {
+		t.Errorf("%+v", got)
+	}
+	for in, want := range map[string]string{
+		"BS,Berlingo,A799,Via,Roma,12,25030":                                   "Via Roma, 12",
+		"Comune:RANZANICO, Indirizzo:Via al Poggio, Civico:/, CAP:24060, a, b": "Via al Poggio",
+		"Via Roma": "Via Roma",
+	} {
+		if got := location(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
 	}
 }
 

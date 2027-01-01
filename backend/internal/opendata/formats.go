@@ -68,6 +68,15 @@ func (r row) facts(pairs ...string) [][2]string {
 	return out
 }
 
+// geometry is a GeoJSON geometry inside a record, or nil.
+func (r row) geometry(key string) *geometry {
+	var g geometry
+	if b, err := json.Marshal(r[key]); err != nil || json.Unmarshal(b, &g) != nil {
+		return nil
+	}
+	return &g
+}
+
 // join puts together the parts that are not empty.
 func join(sep string, parts ...string) string {
 	out := parts[:0:0]
