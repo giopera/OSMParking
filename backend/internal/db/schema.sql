@@ -56,3 +56,36 @@ CREATE TABLE IF NOT EXISTS facility (
     PRIMARY KEY (osm_type, osm_id)
 );
 CREATE INDEX IF NOT EXISTS facility_shape_idx ON facility USING gist (shape);
+
+-- Added in 1.4: the towns' open data and its comparison with OSM.
+CREATE TABLE IF NOT EXISTS dataset (
+    key        text PRIMARY KEY,            -- see package opendata: Sources
+    hash       text,                        -- of the file the places come from
+    read_at    timestamptz,                 -- last time the file was read without errors
+    changed_at timestamptz,                 -- last time its content changed
+    tried_at   timestamptz NOT NULL,
+    error      text                         -- of the last attempt, if it failed
+);
+
+-- One row per place of a dataset, plus one per OSM object that a dataset lacks
+-- (ref 'osm-n123'). The columns from "match" on come from the comparison.
+CREATE TABLE IF NOT EXISTS place (
+    source       text NOT NULL,
+    ref          text NOT NULL,
+    kind         smallint NOT NULL,         -- opendata.Kind
+    geom         geometry(Point, 4326) NOT NULL,
+    capacity     integer,
+    mixed        boolean NOT NULL DEFAULT false,
+    name         text NOT NULL DEFAULT '',
+    address      text NOT NULL DEFAULT '',
+    facts        jsonb NOT NULL DEFAULT '[]',
+    match        smallint NOT NULL,         -- compare.Match
+    spaces       smallint NOT NULL,         -- compare.Spaces
+    osm_type     char(1),
+    osm_id       bigint,
+    osm_geom     geometry(Point, 4326),     -- where the line to the OSM object ends
+    osm_capacity integer,
+    distance     real,                      -- metres
+    PRIMARY KEY (source, ref)
+);
+CREATE INDEX IF NOT EXISTS place_geom_idx ON place USING gist (geom);
