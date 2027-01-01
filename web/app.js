@@ -143,10 +143,10 @@
   updateFilteredBadge();
   const glyph = (paths) => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`;
   legendGroup("Veicolo", { scope: "nella vista" }, "v:", VEHICLES, (paths) => `<span class="glyph">${glyph(paths)}</span>`);
-  legendGroup("Capienza", { ring: "anello esterno" }, "k:", KINDS, (color) => `<span class="swatch" style="background:${color}"></span>`);
-  legendGroup("Controlli", { ring: "anello interno" }, "p:", PROBLEMS, (color, t) => `<span class="swatch ${t === "yes" ? "problem" : ""}" style="background:${color}"></span>`);
-  legendGroup("Altri Elementi", { ring: "anello esterno", open: false }, "e:", EQUIPMENT, (paths) => `<span class="glyph square" style="background:${EQUIPMENT_COLOR}">${glyph(paths)}</span>`);
-  legendGroup("Posti Riservati", { ring: "anello medio", open: false }, "r:", [...RESERVED, NO_RESERVED], (color, t) =>
+  legendGroup("Capienza", { ring: "Anello Esterno" }, "k:", KINDS, (color) => `<span class="swatch" style="background:${color}"></span>`);
+  legendGroup("Controlli", { ring: "Anello Interno" }, "p:", PROBLEMS, (color, t) => `<span class="swatch ${t === "yes" ? "problem" : ""}" style="background:${color}"></span>`);
+  legendGroup("Altri Elementi", { ring: "Anello Esterno", open: false }, "e:", EQUIPMENT, (paths) => `<span class="glyph square" style="background:${EQUIPMENT_COLOR}">${glyph(paths)}</span>`);
+  legendGroup("Posti Riservati", { ring: "Anello Medio", open: false }, "r:", [...RESERVED, NO_RESERVED], (color, t) =>
     `<span class="swatch ring${t === "no_reserved" ? " none" : ""}" style="border-color:${color}"></span>`);
 
   const national = {}; // totali in Italia, da /v1/stats
@@ -571,9 +571,9 @@
     const ringRows = (name, body) => (body ? `<tr class="ring-name"><td colspan="3">${name}</td></tr>${body}` : "");
     const groups = [
       rows(VEHICLES, c.vehicles, glyph),
-      ringRows("Anello esterno", rows(KINDS, c.kinds, dot) + (others ? row(dot(EQUIPMENT_COLOR), "Altri Elementi", others) : "")),
-      ringRows("Anello medio", rows(RESERVED, c.reserved, (color) => `<span class="sw ring" style="border-color:${color}"></span>`)),
-      ringRows("Anello interno", (yes ? row(dot(PROBLEM_COLOR), "Con Problemi", yes) : "") + (note ? row(dot(NOTE_COLOR), "Solo un Nodo", note) : "")),
+      ringRows("Anello Esterno", rows(KINDS, c.kinds, dot) + (others ? row(dot(EQUIPMENT_COLOR), "Altri Elementi", others) : "")),
+      ringRows("Anello Medio", rows(RESERVED, c.reserved, (color) => `<span class="sw ring" style="border-color:${color}"></span>`)),
+      ringRows("Anello Interno", (yes ? row(dot(PROBLEM_COLOR), "Con Problemi", yes) : "") + (note ? row(dot(NOTE_COLOR), "Solo un Nodo", note) : "")),
     ];
     return `<div class="pie-details"><b>${num(c.total)} tra parcheggi, posti e altri elementi</b>
       <table>${groups.join("")}</table>
